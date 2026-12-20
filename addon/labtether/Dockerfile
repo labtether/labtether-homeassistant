@@ -34,8 +34,8 @@ RUN apk add --no-cache \
   libcrypto3=3.5.9-r0 \
   libssl3=3.5.9-r0 \
   libstdc++=15.2.0-r5 \
-  postgresql16=16.15-r0 \
-  postgresql16-client=16.15-r0 \
+  postgresql16=16.16-r0 \
+  postgresql16-client=16.16-r0 \
   su-exec=0.3-r0 \
   && addgroup -S -g 10001 labtether \
   && adduser -S -D -H -u 10001 -G labtether -h /home/labtether -s /sbin/nologin labtether \
