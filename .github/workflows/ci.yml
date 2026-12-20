@@ -180,9 +180,13 @@ jobs:
           ADDON_TEST_PREBUILT_IMAGE: labtether-ha-addon-security-test:ci
         run: ./tests/addon_container_security_test.sh
 
+  # Heavy full HA Core container boot; run only on manual dispatch or tags.
   home-assistant-disposable-tls:
     needs: qa-contracts
-    if: needs.qa-contracts.outputs.checks_required != 'false' && contains(format(',{0},', needs.qa-contracts.outputs.contracts), ',ha-disposable-tls,')
+    if: >-
+      (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')) &&
+      needs.qa-contracts.outputs.checks_required != 'false' &&
+      contains(format(',{0},', needs.qa-contracts.outputs.contracts), ',ha-disposable-tls,')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -258,6 +262,7 @@ jobs:
       - name: Require every selected check to pass
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
+          MANUAL_OR_TAG: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') }}
         run: |
           python3 - <<'PY'
           import json
@@ -265,11 +270,15 @@ jobs:
           import sys
 
           jobs = json.loads(os.environ["NEEDS_JSON"])
+          manual_or_tag = os.environ.get("MANUAL_OR_TAG")
+          if manual_or_tag not in ("true", "false"):
+              sys.exit("MANUAL_OR_TAG must be 'true' or 'false'")
           required = {"line-limit", "qa-contracts"}
           owners = {
               "addon-installed-container": "addon-container-security",
               "ha-disposable-tls": "home-assistant-disposable-tls",
           }
+          manual_or_tag_only = {"home-assistant-disposable-tls"}
           if not isinstance(jobs, dict) or set(jobs) != required | {"test"} | set(owners.values()):
               sys.exit("CI results do not contain the complete expected job set")
           outputs = jobs["qa-contracts"]["outputs"]
@@ -281,10 +290,14 @@ jobs:
           if selected - owners.keys():
               sys.exit("QA selection contains a contract without a CI check")
           # Add-on docs match a contract glob but still skip source checks.
-          # Match the job predicates: both checks and contract must be enabled.
+          # Heavy HA Core container boot runs only on manual dispatch or tags.
+          # Match the job predicates: checks, contract, and trigger must be enabled.
           if checks == "true":
               required.add("test")
-              required.update(owners[contract] for contract in selected)
+              for contract in selected:
+                  job = owners[contract]
+                  if manual_or_tag == "true" or job not in manual_or_tag_only:
+                      required.add(job)
           failed = [name for name, job in jobs.items()
                     if job["result"] not in (("success",) if name in required else ("success", "skipped"))]
           if failed:
