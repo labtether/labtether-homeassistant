@@ -331,10 +331,10 @@ start_local_postgres() {
   local tries=0
   until pg_isready -h 127.0.0.1 -p 5432 -U labtether >/dev/null 2>&1; do
     tries=$((tries + 1))
-    if (( tries > 40 )); then
+    if (( tries > 160 )); then
       fail "local postgres did not become ready"
     fi
-    sleep 1
+    sleep 0.25
   done
 
   su-exec postgres createdb -h 127.0.0.1 -p 5432 -U labtether labtether >/dev/null 2>&1 || true

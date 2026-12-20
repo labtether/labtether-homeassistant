@@ -31,8 +31,8 @@ RUN apk add --no-cache \
   ca-certificates=20261020-r0 \
   jq=1.8.2-r0 \
   libatomic=15.2.0-r5 \
-  libcrypto3=3.5.9-r0 \
-  libssl3=3.5.9-r0 \
+  libcrypto3=3.5.10-r0 \
+  libssl3=3.5.10-r0 \
   libstdc++=15.2.0-r5 \
   postgresql16=16.16-r0 \
   postgresql16-client=16.16-r0 \

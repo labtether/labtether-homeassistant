@@ -59,16 +59,53 @@ if [[ "${mode}" == "auto" ]]; then
 fi
 
 # Only known prose and non-runtime metadata can skip source checks; unknown paths and full runs keep them.
+is_docs_file() {
+  case "$1" in
+    README.md|CHANGELOG.md|AGENTS.md|CLAUDE.md|LICENSE|SECURITY.md|.gitignore|.trivyignore|docs/*.md|notes/*.md) return 0 ;;
+    addon/labtether/DOCS.md|addon/labtether/CHANGELOG.md|addon/labtether/README.md) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+is_addon_file() {
+  case "$1" in
+    addon/**|scripts/release/**|.github/workflows/addon-release.yml|tests/addon_container_security_test.sh|tests/test_addon_run_script.py|tests/test_public_addon_images.py|.dockerignore) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 checks_required=true
+test_scope="full"
+full_python_matrix='[{"python-label":"3.12","python-version":"3.12.16"},{"python-label":"3.14","python-version":"3.14.9"}]'
+addon_python_matrix='[{"python-label":"3.14","python-version":"3.14.9"}]'
+python_matrix="${full_python_matrix}"
+
 if [[ "${mode}" == "auto" ]]; then
   checks_required=false
   while IFS= read -r changed_file; do
-    case "${changed_file}" in
-      README.md|CHANGELOG.md|AGENTS.md|CLAUDE.md|LICENSE|SECURITY.md|.gitignore|.trivyignore|docs/*.md|notes/*.md) ;;
-      addon/labtether/DOCS.md|addon/labtether/CHANGELOG.md|addon/labtether/README.md) ;;
-      *) checks_required=true; break ;;
-    esac
+    [[ -z "${changed_file}" ]] && continue
+    if ! is_docs_file "${changed_file}"; then
+      checks_required=true
+      break
+    fi
   done < "${files_tmp}"
+
+  if [[ "${checks_required}" == "true" ]]; then
+    addon_only=true
+    saw_file=false
+    while IFS= read -r changed_file; do
+      [[ -z "${changed_file}" ]] && continue
+      saw_file=true
+      if ! is_docs_file "${changed_file}" && ! is_addon_file "${changed_file}"; then
+        addon_only=false
+        break
+      fi
+    done < "${files_tmp}"
+    if [[ "${saw_file}" == "true" && "${addon_only}" == "true" ]]; then
+      test_scope="addon"
+      python_matrix="${addon_python_matrix}"
+    fi
+  fi
 fi
 
 while IFS=$'\t' read -r contract_id path_glob reason extra; do
@@ -109,5 +146,7 @@ if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
     echo "checks_required=${checks_required}"
     echo "contracts=${contracts}"
     echo "mode=${mode}"
+    echo "test_scope=${test_scope}"
+    echo "python_matrix=${python_matrix}"
   } >> "${GITHUB_OUTPUT}"
 fi

@@ -10,6 +10,9 @@ on:
 permissions:
   contents: read
 
+env:
+  DOCKER_BUILD_RECORD_UPLOAD: 'false'
+
 # Two release runs must not race to move :latest or the hosted repository.
 concurrency:
   group: addon-release
@@ -153,8 +156,7 @@ jobs:
             org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
-          cache-from: type=gha,scope=addon-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=addon-${{ matrix.arch }}
+          cache-from: ${{ matrix.arch == 'amd64' && 'type=gha,scope=addon-amd64' || '' }}
           provenance: mode=max
           sbom: true
 

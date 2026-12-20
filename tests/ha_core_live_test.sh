@@ -68,6 +68,7 @@ docker volume create "${CONFIG_VOLUME}" >/dev/null
 
 docker run --detach \
   --name "${FAKE_CONTAINER}" \
+  --stop-signal=SIGKILL \
   --network "${NETWORK}" \
   --network-alias ltqa-ha-fake-hub \
   --publish 127.0.0.1::18080 \
@@ -113,7 +114,7 @@ if [[ "${fake_ready}" != "true" ]]; then
 fi
 
 ha_ready=false
-for _ in $(seq 1 360); do
+for _ in $(seq 1 720); do
   if curl -fsS "${base_url}/api/onboarding" >/dev/null 2>&1; then
     ha_ready=true
     break
@@ -123,7 +124,7 @@ for _ in $(seq 1 360); do
     docker logs "${HA_CONTAINER}" >&2
     exit 1
   fi
-  sleep 0.5
+  sleep 0.25
 done
 if [[ "${ha_ready}" != "true" ]]; then
   echo "Home Assistant Core did not become ready" >&2
