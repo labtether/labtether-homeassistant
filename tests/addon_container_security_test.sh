@@ -6,8 +6,8 @@ readonly REPO_ROOT
 # ADDON_TEST_HUB_IMAGE tests the add-on against a candidate Hub image before
 # that Hub is released. It must be pinned by digest, like the default.
 readonly HUB_IMAGE="${ADDON_TEST_HUB_IMAGE:-ghcr.io/labtether/labtether:v1.7.1@sha256:1768b00578f0e6a35d453cd6eab38ac6578d13c02605e0901a8c277b8edd81b2}"
-readonly ALPINE_IMAGE="alpine:3.24@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a"
-readonly IMAGE_TAG="labtether-ha-addon-security-test:$$-${RANDOM}"
+# ADDON_TEST_PREBUILT_IMAGE lets CI build with Buildx GHA caching before running checks.
+readonly IMAGE_TAG="${ADDON_TEST_PREBUILT_IMAGE:-labtether-ha-addon-security-test:$$-${RANDOM}}"
 readonly CONTAINER_NAME="labtether-ha-addon-security-$$-${RANDOM}"
 readonly DATA_VOLUME="labtether-ha-addon-security-data-$$-${RANDOM}"
 readonly ENV_TEST_ORIGIN="https://ltqa-env.invalid:8443"
@@ -18,11 +18,16 @@ SETUP_TOKEN="$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
 readonly SETUP_TOKEN
 ENCRYPTION_KEY="$(head -c 32 /dev/urandom | base64 | tr -d '\n')"
 readonly ENCRYPTION_KEY
+VALIDATOR_LOG_DIR="$(mktemp -d "${TMPDIR:-/tmp}/labtether-validator-logs.XXXXXX")"
+readonly VALIDATOR_LOG_DIR
 
 cleanup() {
   docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true
   docker volume rm "${DATA_VOLUME}" >/dev/null 2>&1 || true
-  docker image rm -f "${IMAGE_TAG}" >/dev/null 2>&1 || true
+  rm -rf -- "${VALIDATOR_LOG_DIR}"
+  if [[ -z "${ADDON_TEST_PREBUILT_IMAGE:-}" ]]; then
+    docker image rm -f "${IMAGE_TAG}" >/dev/null 2>&1 || true
+  fi
 }
 trap cleanup EXIT
 
@@ -42,18 +47,50 @@ case "${docker_arch}" in
     ;;
 esac
 
-assert_mutable_reference_rejected() {
-  local base_ref="$1"
-  local hub_ref="$2"
+validator_pids=()
+validator_logs=()
+validator_labels=()
 
-  if docker build \
-    --quiet \
-    --target reference-validator \
-    --build-arg "BUILD_FROM=${base_ref}" \
-    --build-arg "HUB_IMAGE=${hub_ref}" \
-    --file "${REPO_ROOT}/addon/labtether/Dockerfile" \
-    "${REPO_ROOT}" >/dev/null 2>&1; then
-    echo "mutable image reference was unexpectedly accepted" >&2
+start_negative_validator_check() {
+  local label="$1"
+  local log_file="$2"
+  local base_ref="$3"
+  local hub_ref="${4:-}"
+  local args=(
+    --quiet
+    --target reference-validator
+    --build-arg "BUILD_FROM=${base_ref}"
+    --file "${REPO_ROOT}/addon/labtether/Dockerfile"
+  )
+  if [[ -n "${hub_ref}" ]]; then
+    args+=(--build-arg "HUB_IMAGE=${hub_ref}")
+  fi
+  docker build "${args[@]}" "${REPO_ROOT}" >"${log_file}" 2>&1 &
+  validator_pids+=("$!")
+  validator_logs+=("${log_file}")
+  validator_labels+=("${label}")
+}
+
+wait_negative_validator_checks() {
+  local failed=0
+  local i rc
+  for i in "${!validator_pids[@]}"; do
+    rc=0
+    if wait "${validator_pids[$i]}"; then
+      echo "${validator_labels[$i]} was unexpectedly accepted" >&2
+      cat "${validator_logs[$i]}" >&2 || true
+      failed=1
+      continue
+    else
+      rc=$?
+    fi
+    if ! grep -Eq 'immutable-inputs-verified|reference-validator|did not complete successfully: exit code: [1-9]|returned a non-zero code: [1-9]' "${validator_logs[$i]}"; then
+      echo "${validator_labels[$i]} failed (exit ${rc}) without validator rejection:" >&2
+      cat "${validator_logs[$i]}" >&2 || true
+      failed=1
+    fi
+  done
+  if [[ "${failed}" -ne 0 ]]; then
     exit 1
   fi
 }
@@ -62,7 +99,7 @@ assert_mutable_reference_rejected() {
 wait_for_hub_pid() {
   local label="$1"
   local pid=""
-  for _ in $(seq 1 90); do
+  for _ in $(seq 1 360); do
     pid="$(docker exec "${CONTAINER_NAME}" pidof labtether 2>/dev/null || true)"
     if [[ -n "${pid}" ]]; then
       printf '%s\n' "${pid}"
@@ -73,7 +110,7 @@ wait_for_hub_pid() {
       docker logs "${CONTAINER_NAME}" >&2
       exit 1
     fi
-    sleep 1
+    sleep 0.25
   done
   echo "hub process did not start (${label})" >&2
   docker logs "${CONTAINER_NAME}" >&2
@@ -83,13 +120,13 @@ wait_for_hub_pid() {
 # The owner setup screen is part of the web console. It must answer over HTTPS
 # on its published port and reach the Hub through its own certificate check.
 wait_for_console() {
-  for _ in $(seq 1 60); do
+  for _ in $(seq 1 240); do
     if docker exec "${CONTAINER_NAME}" sh -c "curl --disable --insecure --silent --fail --max-time 5 \
       --noproxy '*' https://127.0.0.1:3000/api/auth/bootstrap/status | jq -e 'type == \"object\"'" \
       >/dev/null 2>&1; then
       return 0
     fi
-    sleep 1
+    sleep 0.25
   done
   echo "web console did not answer over HTTPS on port 3000" >&2
   docker logs "${CONTAINER_NAME}" >&2
@@ -112,27 +149,22 @@ jq -n --rawfile token /data/labtether-addon/setup-token --arg password "${passwo
 SH
 }
 
-assert_mutable_reference_rejected "${mutable_build_from}" "${HUB_IMAGE}"
-assert_mutable_reference_rejected "${build_from}" "ghcr.io/labtether/labtether:latest"
-if docker build \
-  --quiet \
-  --target reference-validator \
-  --build-arg "BUILD_FROM=${build_from}" \
-  --file "${REPO_ROOT}/addon/labtether/Dockerfile" \
-  "${REPO_ROOT}" >/dev/null 2>&1; then
-  echo "missing required HUB_IMAGE reference was unexpectedly accepted" >&2
-  exit 1
+start_negative_validator_check "mutable BUILD_FROM reference" "${VALIDATOR_LOG_DIR}/mutable-base.log" "${mutable_build_from}" "${HUB_IMAGE}"
+start_negative_validator_check "mutable HUB_IMAGE reference" "${VALIDATOR_LOG_DIR}/mutable-hub.log" "${build_from}" "ghcr.io/labtether/labtether:latest"
+start_negative_validator_check "missing required HUB_IMAGE reference" "${VALIDATOR_LOG_DIR}/missing-hub.log" "${build_from}"
+wait_negative_validator_checks
+
+if [[ -z "${ADDON_TEST_PREBUILT_IMAGE:-}" ]]; then
+  docker build \
+    --build-arg "BUILD_FROM=${build_from}" \
+    --build-arg "HUB_IMAGE=${HUB_IMAGE}" \
+    --file "${REPO_ROOT}/addon/labtether/Dockerfile" \
+    --tag "${IMAGE_TAG}" \
+    "${REPO_ROOT}"
 fi
 
-docker build \
-  --build-arg "BUILD_FROM=${build_from}" \
-  --build-arg "HUB_IMAGE=${HUB_IMAGE}" \
-  --file "${REPO_ROOT}/addon/labtether/Dockerfile" \
-  --tag "${IMAGE_TAG}" \
-  "${REPO_ROOT}"
-
 docker volume create "${DATA_VOLUME}" >/dev/null
-docker run --rm --interactive --volume "${DATA_VOLUME}:/data" "${ALPINE_IMAGE}" sh -c '
+docker run --rm --interactive --entrypoint /bin/sh --volume "${DATA_VOLUME}:/data" "${IMAGE_TAG}" -c '
   set -eu
   umask 077
   cat > /data/options.json
@@ -172,14 +204,14 @@ fi
 # Wait for the HTTPS health endpoint before inspecting those generated files so
 # this gate validates their final ownership instead of racing first boot.
 https_ready="false"
-for _ in $(seq 1 30); do
+for _ in $(seq 1 120); do
   if docker exec --user 10001:10001 "${CONTAINER_NAME}" \
     wget --no-check-certificate --quiet --output-document=- \
     https://127.0.0.1:8443/healthz 2>/dev/null | grep -q '"status":"ok"'; then
     https_ready="true"
     break
   fi
-  sleep 1
+  sleep 0.25
 done
 if [[ "${https_ready}" != "true" ]]; then
   echo "hub HTTPS health endpoint did not become ready" >&2
@@ -236,34 +268,50 @@ if ! docker exec "${CONTAINER_NAME}" test -d /opt/labtether/agents; then
   exit 1
 fi
 
-assert_mode_owner() {
-  local path="$1"
-  local expected="$2"
-  local actual
-  actual="$(docker exec "${CONTAINER_NAME}" stat -c '%a:%u:%g' "${path}")"
-  if [[ "${actual}" != "${expected}" ]]; then
-    echo "${path} permissions are ${actual}, expected ${expected}" >&2
+assert_modes_and_owners() {
+  local paths=()
+  local expected=()
+  local actual_lines=()
+  local stat_output line i
+  while [[ $# -gt 0 ]]; do
+    paths+=("$1")
+    expected+=("$2")
+    shift 2
+  done
+  stat_output="$(docker exec "${CONTAINER_NAME}" stat -c '%a:%u:%g' "${paths[@]}")"
+  while IFS= read -r line; do
+    actual_lines+=("${line}")
+  done <<< "${stat_output}"
+  if [[ "${#actual_lines[@]}" -ne "${#paths[@]}" ]]; then
+    echo "stat returned ${#actual_lines[@]} entries, expected ${#paths[@]}" >&2
     exit 1
   fi
+  for i in "${!paths[@]}"; do
+    if [[ "${actual_lines[$i]}" != "${expected[$i]}" ]]; then
+      echo "${paths[$i]} permissions are ${actual_lines[$i]}, expected ${expected[$i]}" >&2
+      exit 1
+    fi
+  done
 }
 
-assert_mode_owner /data 711:0:0
-assert_mode_owner /data/options.json 600:0:0
-assert_mode_owner /data/labtether-addon 700:10001:10001
-assert_mode_owner /data/labtether-addon/setup-token 600:10001:10001
-assert_mode_owner /data/labtether-addon-root 700:0:0
-assert_mode_owner /data/labtether-addon-root/runtime.json 600:0:0
-assert_mode_owner /data/labtether-addon-root/setup-token-option.sha256 600:0:0
-assert_mode_owner /data/labtether-addon-root/setup-token-issued.sha256 600:0:0
-assert_mode_owner /data/install 700:10001:10001
-assert_mode_owner /data/certs 700:10001:10001
-assert_mode_owner /data/agents 750:10001:10001
-assert_mode_owner /data/recordings 700:10001:10001
-assert_mode_owner /run/labtether 700:10001:10001
-assert_mode_owner /ca 750:10001:10001
-assert_mode_owner /data/certs/ca.key 600:10001:10001
-assert_mode_owner /data/certs/server.key 600:10001:10001
-assert_mode_owner /ca/ca.crt 600:10001:10001
+assert_modes_and_owners \
+  /data 711:0:0 \
+  /data/options.json 600:0:0 \
+  /data/labtether-addon 700:10001:10001 \
+  /data/labtether-addon/setup-token 600:10001:10001 \
+  /data/labtether-addon-root 700:0:0 \
+  /data/labtether-addon-root/runtime.json 600:0:0 \
+  /data/labtether-addon-root/setup-token-option.sha256 600:0:0 \
+  /data/labtether-addon-root/setup-token-issued.sha256 600:0:0 \
+  /data/install 700:10001:10001 \
+  /data/certs 700:10001:10001 \
+  /data/agents 750:10001:10001 \
+  /data/recordings 700:10001:10001 \
+  /run/labtether 700:10001:10001 \
+  /ca 750:10001:10001 \
+  /data/certs/ca.key 600:10001:10001 \
+  /data/certs/server.key 600:10001:10001 \
+  /ca/ca.crt 600:10001:10001
 
 if docker exec "${CONTAINER_NAME}" test -e /usr/bin/tempio; then
   echo "unused vulnerable tempio binary is still present" >&2
@@ -384,9 +432,10 @@ if docker exec "${CONTAINER_NAME}" sh -c 'test -e /data/labtether-addon/setup-to
   echo "legacy setup-token markers were not removed after migration" >&2
   exit 1
 fi
-assert_mode_owner /data/labtether-addon-root/runtime.json 600:0:0
-assert_mode_owner /data/labtether-addon-root/setup-token-option.sha256 600:0:0
-assert_mode_owner /data/labtether-addon-root/setup-token-issued.sha256 600:0:0
+assert_modes_and_owners \
+  /data/labtether-addon-root/runtime.json 600:0:0 \
+  /data/labtether-addon-root/setup-token-option.sha256 600:0:0 \
+  /data/labtether-addon-root/setup-token-issued.sha256 600:0:0
 docker exec "${CONTAINER_NAME}" jq -e '
   .LABTETHER_OWNER_TOKEN != ""
   and .LABTETHER_ENCRYPTION_KEY != ""
@@ -397,7 +446,7 @@ if ! docker exec "${CONTAINER_NAME}" pg_isready -h 127.0.0.1 -p 5432 -U labtethe
   exit 1
 fi
 external_url_ok="false"
-for _ in $(seq 1 30); do
+for _ in $(seq 1 120); do
   if docker exec --interactive --user 10001:10001 "${CONTAINER_NAME}" \
     bash -se -o pipefail -- "${OPTION_TEST_HOST}" <<'SH'
 curl --disable --silent --fail --max-time 5 --noproxy '*' --max-redirs 0 \
@@ -408,7 +457,7 @@ SH
     external_url_ok="true"
     break
   fi
-  sleep 1
+  sleep 0.25
 done
 if [[ "${external_url_ok}" != "true" ]]; then
   echo "hub did not offer the external_url option or name it in its certificate" >&2
@@ -438,7 +487,7 @@ docker run --detach \
   --volume "${DATA_VOLUME}:/data" \
   "${IMAGE_TAG}" >/dev/null
 wait_for_hub_pid "restart with no owner" >/dev/null
-assert_mode_owner /data/labtether-addon/setup-token 600:10001:10001
+assert_modes_and_owners /data/labtether-addon/setup-token 600:10001:10001
 wait_for_console
 setup_status="$(console_first_run_setup)"
 if [[ "${setup_status}" != "200" ]]; then

@@ -13,7 +13,7 @@ console_tls_mode() {
   local mode
 
   until [[ -f "${CONSOLE_OPTIONS_FILE}" && ! -L "${CONSOLE_OPTIONS_FILE}" ]]; do
-    sleep 2
+    sleep 0.25
   done
   mode="$(jq -r '.tls_mode // ""' "${CONSOLE_OPTIONS_FILE}")"
   case "${mode}" in
@@ -30,6 +30,6 @@ console_wait_for_file() {
   local path="$1"
 
   until [[ -s "${path}" ]]; do
-    sleep 2
+    sleep 0.25
   done
 }
