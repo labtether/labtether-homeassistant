@@ -58,13 +58,13 @@ if [[ "${mode}" == "auto" ]]; then
   fi
 fi
 
-# Only known prose can skip source checks; unknown paths and full runs keep them.
+# Only known prose and non-runtime metadata can skip source checks; unknown paths and full runs keep them.
 checks_required=true
 if [[ "${mode}" == "auto" ]]; then
   checks_required=false
   while IFS= read -r changed_file; do
     case "${changed_file}" in
-      README.md|CHANGELOG.md|AGENTS.md|CLAUDE.md|LICENSE|docs/*.md|notes/*.md) ;;
+      README.md|CHANGELOG.md|AGENTS.md|CLAUDE.md|LICENSE|SECURITY.md|.gitignore|.trivyignore|docs/*.md|notes/*.md) ;;
       addon/labtether/DOCS.md|addon/labtether/CHANGELOG.md|addon/labtether/README.md) ;;
       *) checks_required=true; break ;;
     esac

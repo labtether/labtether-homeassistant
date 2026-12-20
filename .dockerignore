@@ -1,0 +1,6 @@
+*
+!addon/labtether/run.sh
+!addon/labtether/lib/
+!addon/labtether/lib/**
+!addon/labtether/rootfs/
+!addon/labtether/rootfs/**

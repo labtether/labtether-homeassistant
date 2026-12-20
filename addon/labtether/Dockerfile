@@ -23,11 +23,9 @@ FROM ${BUILD_FROM}
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-COPY --from=reference-validator /immutable-inputs-verified /immutable-inputs-verified
-
 # Keep PostgreSQL 16 data directories usable; a major upgrade needs an explicit
 # pg_upgrade or dump/restore path before changing the persisted database format.
-RUN apk add --update-cache --no-cache \
+RUN apk add --no-cache \
   bash=5.3.9-r1 \
   c-ares=1.34.9-r0 \
   ca-certificates=20261020-r0 \
@@ -42,8 +40,7 @@ RUN apk add --update-cache --no-cache \
   && addgroup -S -g 10001 labtether \
   && adduser -S -D -H -u 10001 -G labtether -h /home/labtether -s /sbin/nologin labtether \
   && install -d -m 0700 -o labtether -g labtether /home/labtether \
-  && rm -f /usr/bin/tempio \
-  && rm /immutable-inputs-verified
+  && rm -f /usr/bin/tempio
 
 COPY --from=hub /usr/local/bin/labtether /usr/local/bin/labtether
 # The web console holds the owner setup screen. Both images use Alpine 3.24, so
@@ -57,12 +54,14 @@ COPY --from=hub --chown=root:root /opt/labtether/agents/ /opt/labtether/agents/
 COPY addon/labtether/run.sh /run.sh
 COPY addon/labtether/lib/ /usr/local/lib/labtether-addon/
 COPY addon/labtether/rootfs/ /
+COPY --from=reference-validator /immutable-inputs-verified /immutable-inputs-verified
 RUN chmod +x /run.sh \
     /etc/s6-overlay/s6-rc.d/console/run \
     /etc/s6-overlay/s6-rc.d/console-front/run \
   && install -d -m 0700 -o labtether -g labtether /app/console/.next/cache \
   && /usr/local/bin/node --version >/dev/null \
-  && test -f /app/console/server.js
+  && test -f /app/console/server.js \
+  && rm -f /immutable-inputs-verified
 
 # The entrypoint needs root only to prepare mounted volumes and start the local
 # postgres sidecar. run.sh drops to UID/GID 10001 before it execs the hub.

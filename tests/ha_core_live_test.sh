@@ -12,9 +12,7 @@ readonly HA_IMAGE="ghcr.io/home-assistant/home-assistant:2026.10.2@sha256:33afb0
 readonly SUFFIX="$$-${RANDOM}"
 readonly HA_CONTAINER="ltqa-ha-core-${SUFFIX}"
 readonly FAKE_CONTAINER="ltqa-ha-fake-${SUFFIX}"
-readonly HELPER_CONTAINER="ltqa-ha-helper-${SUFFIX}"
 readonly CONFIG_VOLUME="ltqa-ha-config-${SUFFIX}"
-readonly TLS_VOLUME="ltqa-ha-tls-${SUFFIX}"
 readonly NETWORK="ltqa-ha-network-${SUFFIX}"
 TMP_ROOT="${TMPDIR:-/tmp}"
 readonly TMP_ROOT="${TMP_ROOT%/}"
@@ -22,12 +20,12 @@ TLS_DIR="$(mktemp -d "${TMP_ROOT}/ltqa-ha-tls.XXXXXX")"
 readonly TLS_DIR
 
 cleanup() {
-  case "${HA_CONTAINER}:${FAKE_CONTAINER}:${HELPER_CONTAINER}:${CONFIG_VOLUME}:${TLS_VOLUME}:${NETWORK}" in
-    ltqa-ha-core-*:ltqa-ha-fake-*:ltqa-ha-helper-*:ltqa-ha-config-*:ltqa-ha-tls-*:ltqa-ha-network-*) ;;
+  case "${HA_CONTAINER}:${FAKE_CONTAINER}:${CONFIG_VOLUME}:${NETWORK}" in
+    ltqa-ha-core-*:ltqa-ha-fake-*:ltqa-ha-config-*:ltqa-ha-network-*) ;;
     *) echo "refusing unsafe Home Assistant QA cleanup" >&2; return 1 ;;
   esac
-  docker rm -f "${HA_CONTAINER}" "${FAKE_CONTAINER}" "${HELPER_CONTAINER}" >/dev/null 2>&1 || true
-  docker volume rm "${CONFIG_VOLUME}" "${TLS_VOLUME}" >/dev/null 2>&1 || true
+  docker rm -f "${HA_CONTAINER}" "${FAKE_CONTAINER}" >/dev/null 2>&1 || true
+  docker volume rm "${CONFIG_VOLUME}" >/dev/null 2>&1 || true
   docker network rm "${NETWORK}" >/dev/null 2>&1 || true
   case "${TLS_DIR}" in
     "${TMP_ROOT}"/ltqa-ha-tls.*) rm -rf -- "${TLS_DIR}" ;;
@@ -67,23 +65,6 @@ chmod 0600 "${TLS_DIR}/server.key"
 chmod 0644 "${TLS_DIR}/server.crt"
 docker network create "${NETWORK}" >/dev/null
 docker volume create "${CONFIG_VOLUME}" >/dev/null
-docker volume create "${TLS_VOLUME}" >/dev/null
-
-docker create \
-  --name "${HELPER_CONTAINER}" \
-  --volume "${CONFIG_VOLUME}:/config" \
-  --volume "${TLS_VOLUME}:/tls" \
-  --entrypoint /bin/sh \
-  "${HA_IMAGE}" \
-  -c 'sleep 600' >/dev/null
-docker start "${HELPER_CONTAINER}" >/dev/null
-docker exec "${HELPER_CONTAINER}" mkdir -p /config/custom_components/labtether
-docker cp "${REPO_ROOT}/custom_components/labtether/." "${HELPER_CONTAINER}:/config/custom_components/labtether/"
-docker cp "${TLS_DIR}/server.crt" "${HELPER_CONTAINER}:/tls/server.crt"
-docker cp "${TLS_DIR}/server.key" "${HELPER_CONTAINER}:/tls/server.key"
-docker exec "${HELPER_CONTAINER}" chmod 0600 /tls/server.key
-docker exec "${HELPER_CONTAINER}" chmod 0644 /tls/server.crt
-docker rm -f "${HELPER_CONTAINER}" >/dev/null
 
 docker run --detach \
   --name "${FAKE_CONTAINER}" \
@@ -94,19 +75,21 @@ docker run --detach \
   --tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m \
   --env LTQA_TLS_CERT=/opt/ltqa/tls/server.crt \
   --env LTQA_TLS_KEY=/opt/ltqa/tls/server.key \
-  --volume "${TLS_VOLUME}:/opt/ltqa/tls:ro" \
+  --volume "${TLS_DIR}:/opt/ltqa/tls:ro" \
   --volume "${REPO_ROOT}/tests/live_ha_fake_hub.py:/opt/ltqa/fake_hub.py:ro" \
   --entrypoint python3 \
   "${HA_IMAGE}" \
   /opt/ltqa/fake_hub.py >/dev/null
 
-docker run --detach \
+docker create \
   --name "${HA_CONTAINER}" \
   --network "${NETWORK}" \
   --publish 127.0.0.1::8123 \
   --volume "${CONFIG_VOLUME}:/config" \
   --env TZ=Australia/Sydney \
   "${HA_IMAGE}" >/dev/null
+docker cp "${REPO_ROOT}/custom_components" "${HA_CONTAINER}:/config/"
+docker start "${HA_CONTAINER}" >/dev/null
 
 ha_port="$(docker port "${HA_CONTAINER}" 8123/tcp | awk -F: '{print $NF}')"
 fake_port="$(docker port "${FAKE_CONTAINER}" 18080/tcp | awk -F: '{print $NF}')"

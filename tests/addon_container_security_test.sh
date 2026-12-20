@@ -6,8 +6,8 @@ readonly REPO_ROOT
 # ADDON_TEST_HUB_IMAGE tests the add-on against a candidate Hub image before
 # that Hub is released. It must be pinned by digest, like the default.
 readonly HUB_IMAGE="${ADDON_TEST_HUB_IMAGE:-ghcr.io/labtether/labtether:v1.7.1@sha256:1768b00578f0e6a35d453cd6eab38ac6578d13c02605e0901a8c277b8edd81b2}"
-readonly ALPINE_IMAGE="alpine:3.24@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a"
-readonly IMAGE_TAG="labtether-ha-addon-security-test:$$-${RANDOM}"
+# ADDON_TEST_PREBUILT_IMAGE lets CI build with Buildx GHA caching before running checks.
+readonly IMAGE_TAG="${ADDON_TEST_PREBUILT_IMAGE:-labtether-ha-addon-security-test:$$-${RANDOM}}"
 readonly CONTAINER_NAME="labtether-ha-addon-security-$$-${RANDOM}"
 readonly DATA_VOLUME="labtether-ha-addon-security-data-$$-${RANDOM}"
 readonly ENV_TEST_ORIGIN="https://ltqa-env.invalid:8443"
@@ -22,7 +22,9 @@ readonly ENCRYPTION_KEY
 cleanup() {
   docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true
   docker volume rm "${DATA_VOLUME}" >/dev/null 2>&1 || true
-  docker image rm -f "${IMAGE_TAG}" >/dev/null 2>&1 || true
+  if [[ -z "${ADDON_TEST_PREBUILT_IMAGE:-}" ]]; then
+    docker image rm -f "${IMAGE_TAG}" >/dev/null 2>&1 || true
+  fi
 }
 trap cleanup EXIT
 
@@ -62,7 +64,7 @@ assert_mutable_reference_rejected() {
 wait_for_hub_pid() {
   local label="$1"
   local pid=""
-  for _ in $(seq 1 90); do
+  for _ in $(seq 1 360); do
     pid="$(docker exec "${CONTAINER_NAME}" pidof labtether 2>/dev/null || true)"
     if [[ -n "${pid}" ]]; then
       printf '%s\n' "${pid}"
@@ -73,7 +75,7 @@ wait_for_hub_pid() {
       docker logs "${CONTAINER_NAME}" >&2
       exit 1
     fi
-    sleep 1
+    sleep 0.25
   done
   echo "hub process did not start (${label})" >&2
   docker logs "${CONTAINER_NAME}" >&2
@@ -83,13 +85,13 @@ wait_for_hub_pid() {
 # The owner setup screen is part of the web console. It must answer over HTTPS
 # on its published port and reach the Hub through its own certificate check.
 wait_for_console() {
-  for _ in $(seq 1 60); do
+  for _ in $(seq 1 240); do
     if docker exec "${CONTAINER_NAME}" sh -c "curl --disable --insecure --silent --fail --max-time 5 \
       --noproxy '*' https://127.0.0.1:3000/api/auth/bootstrap/status | jq -e 'type == \"object\"'" \
       >/dev/null 2>&1; then
       return 0
     fi
-    sleep 1
+    sleep 0.25
   done
   echo "web console did not answer over HTTPS on port 3000" >&2
   docker logs "${CONTAINER_NAME}" >&2
@@ -124,15 +126,17 @@ if docker build \
   exit 1
 fi
 
-docker build \
-  --build-arg "BUILD_FROM=${build_from}" \
-  --build-arg "HUB_IMAGE=${HUB_IMAGE}" \
-  --file "${REPO_ROOT}/addon/labtether/Dockerfile" \
-  --tag "${IMAGE_TAG}" \
-  "${REPO_ROOT}"
+if [[ -z "${ADDON_TEST_PREBUILT_IMAGE:-}" ]]; then
+  docker build \
+    --build-arg "BUILD_FROM=${build_from}" \
+    --build-arg "HUB_IMAGE=${HUB_IMAGE}" \
+    --file "${REPO_ROOT}/addon/labtether/Dockerfile" \
+    --tag "${IMAGE_TAG}" \
+    "${REPO_ROOT}"
+fi
 
 docker volume create "${DATA_VOLUME}" >/dev/null
-docker run --rm --interactive --volume "${DATA_VOLUME}:/data" "${ALPINE_IMAGE}" sh -c '
+docker run --rm --interactive --entrypoint /bin/sh --volume "${DATA_VOLUME}:/data" "${build_from}" -c '
   set -eu
   umask 077
   cat > /data/options.json
@@ -172,14 +176,14 @@ fi
 # Wait for the HTTPS health endpoint before inspecting those generated files so
 # this gate validates their final ownership instead of racing first boot.
 https_ready="false"
-for _ in $(seq 1 30); do
+for _ in $(seq 1 120); do
   if docker exec --user 10001:10001 "${CONTAINER_NAME}" \
     wget --no-check-certificate --quiet --output-document=- \
     https://127.0.0.1:8443/healthz 2>/dev/null | grep -q '"status":"ok"'; then
     https_ready="true"
     break
   fi
-  sleep 1
+  sleep 0.25
 done
 if [[ "${https_ready}" != "true" ]]; then
   echo "hub HTTPS health endpoint did not become ready" >&2
@@ -397,7 +401,7 @@ if ! docker exec "${CONTAINER_NAME}" pg_isready -h 127.0.0.1 -p 5432 -U labtethe
   exit 1
 fi
 external_url_ok="false"
-for _ in $(seq 1 30); do
+for _ in $(seq 1 120); do
   if docker exec --interactive --user 10001:10001 "${CONTAINER_NAME}" \
     bash -se -o pipefail -- "${OPTION_TEST_HOST}" <<'SH'
 curl --disable --silent --fail --max-time 5 --noproxy '*' --max-redirs 0 \
@@ -408,7 +412,7 @@ SH
     external_url_ok="true"
     break
   fi
-  sleep 1
+  sleep 0.25
 done
 if [[ "${external_url_ok}" != "true" ]]; then
   echo "hub did not offer the external_url option or name it in its certificate" >&2

@@ -7,7 +7,6 @@ on:
   # refresh the caches pull requests read.
   push:
     branches: [main]
-    tags: ["v*"]
     paths:
       - requirements-dev.txt
   pull_request:
@@ -29,10 +28,34 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Read pinned cloc SHA-256
+        id: cloc-meta
+        run: |
+          set -euo pipefail
+          sha="$(python3 -c 'import sys; sys.path.insert(0, "scripts/ci"); import importlib.util; s=importlib.util.spec_from_file_location("c", "scripts/ci/check-line-limit.py"); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); print(m.CLOC_SHA256)')"
+          test -n "${sha}"
+          echo "sha256=${sha}" >> "${GITHUB_OUTPUT}"
+      - name: Cache cloc 2.10
+        id: cloc-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/cloc-2.10
+          key: cloc-2.10-${{ steps.cloc-meta.outputs.sha256 }}
+      - name: Fetch pinned cloc 2.10
+        if: steps.cloc-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/cloc-2.10"
+          curl --fail --silent --show-error --location --retry 3 --max-time 30 \
+            https://raw.githubusercontent.com/AlDanial/cloc/eb5cef64db2b2d4380f501568cc584b7cab4ba50/cloc \
+            --output "${RUNNER_TEMP}/cloc-2.10/cloc"
+          echo "${{ steps.cloc-meta.outputs.sha256 }}  ${RUNNER_TEMP}/cloc-2.10/cloc" | sha256sum --check -
       - name: Check line-limit gate behavior
+        env:
+          LABTETHER_CLOC: ${{ runner.temp }}/cloc-2.10/cloc
         run: python3 -m unittest scripts/ci/test_line_limit.py
       - name: Enforce full-repository line limit
-        run: python3 scripts/ci/check-line-limit.py
+        run: python3 scripts/ci/check-line-limit.py --cloc "${RUNNER_TEMP}/cloc-2.10/cloc"
       - name: Block personal details
         run: python3 scripts/ci/check-private-info.py
 
@@ -70,10 +93,8 @@ jobs:
 
   test:
     name: test (${{ matrix.python-label }})
-    needs: [line-limit, qa-contracts]
-    if: >-
-      !cancelled() && (needs.line-limit.result != 'success' ||
-      needs.qa-contracts.result != 'success' || needs.qa-contracts.outputs.checks_required != 'false')
+    needs: qa-contracts
+    if: needs.qa-contracts.outputs.checks_required != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -84,14 +105,6 @@ jobs:
           - python-label: "3.14"
             python-version: "3.14.9"
     steps:
-      - name: Require source-size and selection gates
-        shell: bash
-        env:
-          LINE_LIMIT_RESULT: ${{ needs.line-limit.result }}
-          SELECTION_RESULT: ${{ needs.qa-contracts.result }}
-        run: |
-          test "${LINE_LIMIT_RESULT}" = success
-          test "${SELECTION_RESULT}" = success
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -124,7 +137,39 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Resolve add-on test build inputs
+        id: inputs
+        run: |
+          set -euo pipefail
+          build_from="$(sed -n 's/^ARG BUILD_FROM=//p' addon/labtether/Dockerfile)"
+          # shellcheck disable=SC2016 # Match the literal shell parameter expansion.
+          hub_image="$(sed -n 's/^readonly HUB_IMAGE="${ADDON_TEST_HUB_IMAGE:-\([^}]*\)}"$/\1/p' tests/addon_container_security_test.sh)"
+          [[ "${build_from}" =~ ^.+@sha256:[0-9a-f]{64}$ ]]
+          [[ "${hub_image}" =~ ^.+@sha256:[0-9a-f]{64}$ ]]
+          {
+            echo "build_from=${build_from}"
+            echo "hub_image=${hub_image}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Build add-on image with cache
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: addon/labtether/Dockerfile
+          load: true
+          tags: labtether-ha-addon-security-test:ci
+          build-args: |
+            BUILD_FROM=${{ steps.inputs.outputs.build_from }}
+            HUB_IMAGE=${{ steps.inputs.outputs.hub_image }}
+          cache-from: type=gha,scope=addon-amd64
+          cache-to: type=gha,mode=max,scope=addon-amd64,ignore-error=true
+
       - name: Verify immutable build inputs and unprivileged hub runtime
+        env:
+          ADDON_TEST_PREBUILT_IMAGE: labtether-ha-addon-security-test:ci
         run: ./tests/addon_container_security_test.sh
 
   home-assistant-disposable-tls:

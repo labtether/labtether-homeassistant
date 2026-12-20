@@ -78,7 +78,7 @@ class LiveHAClient:
         check: Callable[[], Awaitable[Any]],
         *,
         timeout: float = 90,
-        interval: float = 1,
+        interval: float = 0.25,
     ) -> Any:
         deadline = time.monotonic() + timeout
         last: object = None
