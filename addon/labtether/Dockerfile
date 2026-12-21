@@ -7,7 +7,7 @@ ARG HUB_IMAGE=scratch
 
 # Fail closed when a caller tries to substitute a mutable base or hub image.
 # A tag may be retained for readability, but the registry digest is mandatory.
-FROM ${BUILD_FROM} AS reference-validator
+FROM --platform=$BUILDPLATFORM ${BUILD_FROM} AS reference-validator
 ARG BUILD_FROM
 ARG HUB_IMAGE
 SHELL ["/bin/ash", "-eo", "pipefail", "-c"]

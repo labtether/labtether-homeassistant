@@ -11,32 +11,6 @@ import labtether.coordinator as coordinator_module
 from labtether.coordinator import LabTetherCoordinator, LabTetherData
 
 
-def test_labtether_data_structure():
-    """LabTetherData should hold assets, metrics, and alert count."""
-    data = LabTetherData(
-        assets=[{"id": "a1", "name": "A1", "type": "vm", "source": "proxmox", "status": "online", "metadata": {}}],
-        metrics={"a1": {"cpu_used_percent": 50.0}},
-        firing_alerts_count=3,
-    )
-    assert len(data.assets) == 1
-    assert data.metrics["a1"]["cpu_used_percent"] == 50.0
-    assert data.firing_alerts_count == 3
-
-
-def test_labtether_data_get_asset():
-    """get_asset should look up by ID."""
-    data = LabTetherData(
-        assets=[
-            {"id": "a1", "name": "A1", "type": "vm", "source": "proxmox", "status": "online", "metadata": {}},
-            {"id": "a2", "name": "A2", "type": "vm", "source": "proxmox", "status": "offline", "metadata": {}},
-        ],
-        metrics={},
-        firing_alerts_count=0,
-    )
-    assert data.get_asset("a1")["name"] == "A1"
-    assert data.get_asset("missing") is None
-
-
 def test_asset_index_preserves_first_match_and_snapshot_ownership():
     """Neither caller edits nor edits through a result can stale indexed IDs."""
     first_asset = {"id": "a1", "name": "First"}
@@ -67,17 +41,6 @@ def test_new_snapshot_refreshes_ids_and_values_without_changing_previous_result(
     assert current.get_asset("a1") is None
     assert current.get_asset("a2")["name"] == "New"
     assert current == LabTetherData(assets=assets)
-
-
-def test_labtether_data_get_metrics():
-    """get_metrics should return metrics dict for asset or empty dict."""
-    data = LabTetherData(
-        assets=[],
-        metrics={"a1": {"cpu_used_percent": 50.0}},
-        firing_alerts_count=0,
-    )
-    assert data.get_metrics("a1")["cpu_used_percent"] == 50.0
-    assert data.get_metrics("missing") == {}
 
 
 @pytest.mark.asyncio

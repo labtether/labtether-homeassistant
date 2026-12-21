@@ -61,7 +61,7 @@ fi
 # Only known prose and non-runtime metadata can skip source checks; unknown paths and full runs keep them.
 is_docs_file() {
   case "$1" in
-    README.md|CHANGELOG.md|AGENTS.md|CLAUDE.md|LICENSE|SECURITY.md|.gitignore|.trivyignore|docs/*.md|notes/*.md) return 0 ;;
+    README.md|CHANGELOG.md|AGENTS.md|CLAUDE.md|LICENSE|SECURITY.md|.gitignore|.trivyignore|docs/*.md|docs/**/*.md|notes/*.md|notes/**/*.md) return 0 ;;
     addon/labtether/DOCS.md|addon/labtether/CHANGELOG.md|addon/labtether/README.md) return 0 ;;
     *) return 1 ;;
   esac

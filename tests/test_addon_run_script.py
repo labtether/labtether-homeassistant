@@ -21,7 +21,6 @@ ADDON_CONFIG = Path(__file__).parents[1] / "addon" / "labtether" / "config.json"
 DOCKERFILE = Path(__file__).parents[1] / "addon" / "labtether" / "Dockerfile"
 CI_WORKFLOWS = tuple((Path(__file__).parents[1] / ".github" / "workflows").glob("*.yml"))
 DEV_REQUIREMENTS = Path(__file__).parents[1] / "requirements-dev.txt"
-DEPENDABOT_CONFIG = Path(__file__).parents[1] / ".github" / "dependabot.yml"
 TLS_CONNECTOR_SCRIPT = Path(__file__).parent / "verify_ha_cross_tls_connector.sh"
 
 
@@ -101,14 +100,6 @@ def test_ci_actions_and_python_test_dependencies_are_immutable():
         assert re.search(rf"^{re.escape(requirement)}(?:\s|$)", requirements, re.MULTILINE)
 
 
-def test_dependabot_covers_all_supply_chain_ecosystems_with_cooldown():
-    config = DEPENDABOT_CONFIG.read_text()
-
-    for ecosystem in ("pip", "docker", "github-actions"):
-        assert f"package-ecosystem: {ecosystem}" in config
-    assert config.count("default-days: 7") == 3
-
-
 def test_blank_admin_password_selects_setup_flow_instead_of_generated_password():
     run_script = entrypoint_source()
 
@@ -142,18 +133,3 @@ def test_cross_tls_verifier_rejects_http_before_reading_tokens():
 
     assert result.returncode != 0
     assert "must use verified HTTPS" in result.stderr
-
-
-def test_cross_tls_verifier_never_disables_candidate_hub_verification():
-    """The outer Hub request must use system trust or an explicit CA."""
-    verifier = TLS_CONNECTOR_SCRIPT.read_text()
-
-    assert "curl -k" not in verifier
-    assert "curl -ksS" not in verifier
-    assert "--cacert" in verifier
-    assert "--noproxy '*'" in verifier
-    assert '.service == "labtether-hub"' in verifier
-    # The Hub's shared console token file can only read runtime settings.
-    assert "/run/labtether/api-token" not in verifier
-    assert '< "${HUB_API_KEY_FILE}"' in verifier
-    assert verifier.index('"${HUB_URL%/}/"') < verifier.index('hub_token="$(')

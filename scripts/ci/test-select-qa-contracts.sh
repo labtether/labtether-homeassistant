@@ -57,7 +57,7 @@ output="$("${selector}" --base 0000000000000000000000000000000000000000 --head H
 grep -Fq "QA contract ha-disposable-tls:" <<< "${output}"
 grep -Fq "QA contract addon-installed-container:" <<< "${output}"
 
-printf '%s\n' "README.md" > "${tmp_dir}/files"
+printf '%s\n' "README.md" "docs/development.md" "docs/qa/2026-07-15-home-assistant-full-qa.md" > "${tmp_dir}/files"
 : > "${tmp_dir}/out"
 output="$(GITHUB_OUTPUT="${tmp_dir}/out" "${selector}" --files-from "${tmp_dir}/files")"
 grep -Fq "No slow QA contracts selected" <<< "${output}"

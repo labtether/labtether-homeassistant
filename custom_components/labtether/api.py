@@ -260,15 +260,6 @@ class LabTetherApiClient:
         """Make an authenticated POST request."""
         return await self._request("POST", path, json=data)
 
-    async def async_validate_connection(self) -> bool:
-        """Validate the connection to LabTether hub."""
-        try:
-            await self.async_verify_hub_identity()
-            await self.async_get_assets()
-            return True
-        except LabTetherApiError:
-            return False
-
     async def async_verify_hub_identity(self) -> None:
         """Require the canonical LabTether identity at the configured origin."""
         # Verify the public root before disclosing the API key to this origin.
