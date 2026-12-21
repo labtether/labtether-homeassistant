@@ -48,6 +48,11 @@ API_METRICS_OVERVIEW = "/metrics/overview"
 API_ALERTS_INSTANCES = "/alerts/instances"
 API_ACTIONS_EXECUTE = "/actions/execute"
 
+# LabTether v3 Rust Hub API endpoints
+API_V2_NODES = "/api/v2/nodes"
+API_V2_ALERTS = "/api/v2/alerts"
+API_V2_ASSET_POWER = "/api/v2/assets/{asset_id}/power"
+
 # HA platforms to set up
 PLATFORMS = ["sensor", "binary_sensor", "switch"]
 

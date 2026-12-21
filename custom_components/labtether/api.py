@@ -8,7 +8,7 @@ import json
 import logging
 from ssl import SSLContext
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 from aiohttp import ClientError, ClientSession, ClientSSLError, ClientTimeout
 
@@ -17,6 +17,9 @@ from .const import (
     API_METRICS_OVERVIEW,
     API_ALERTS_INSTANCES,
     API_ACTIONS_EXECUTE,
+    API_V2_NODES,
+    API_V2_ALERTS,
+    API_V2_ASSET_POWER,
     EXCLUDED_SOURCES,
     MAX_ASSETS_PER_RESPONSE,
     MAX_ASSET_FIELD_LENGTH,
@@ -35,6 +38,25 @@ HUB_ERROR_BODY_BYTES = 4096
 HUB_ERROR_TEXT_CHARS = 200
 ALERT_PAGE_SIZE = 500
 MAX_ALERT_INSTANCES = 10000
+_VALID_API_VERSIONS = frozenset({"v2", "v3"})
+_V3_POWER_ACTION_MAP = {
+    "shutdown": ("shutdown", False),
+    "vm.shutdown": ("shutdown", False),
+    "ct.shutdown": ("shutdown", False),
+    "stop": ("shutdown", True),
+    "vm.stop": ("shutdown", True),
+    "ct.stop": ("shutdown", True),
+    "container.stop": ("shutdown", True),
+    "reboot": ("reboot", False),
+    "vm.reboot": ("reboot", False),
+    "ct.reboot": ("reboot", False),
+    "wake": ("wake_on_lan", False),
+    "wake_on_lan": ("wake_on_lan", False),
+    "start": ("wake_on_lan", False),
+    "vm.start": ("wake_on_lan", False),
+    "ct.start": ("wake_on_lan", False),
+    "container.start": ("wake_on_lan", False),
+}
 
 
 def _validated_asset_id(value: Any, *, field: str = "id") -> str:
@@ -138,6 +160,7 @@ class LabTetherApiClient:
         ignore_cert_errors: bool = False,
         allow_insecure_http: bool = False,
         ssl_context: SSLContext | None = None,
+        api_version: str | None = None,
     ) -> None:
         self._host = host.rstrip("/")
         if not hub_origin_is_valid(
@@ -145,17 +168,28 @@ class LabTetherApiClient:
             allow_insecure_http=allow_insecure_http,
         ):
             raise LabTetherApiError("Invalid or insecure hub URL")
+        if api_version is not None and api_version not in _VALID_API_VERSIONS:
+            raise LabTetherApiError("Invalid API version")
         self._api_key = api_key
         self._session = session
         self._ignore_cert_errors = ignore_cert_errors
         if ignore_cert_errors and ssl_context is not None:
             raise LabTetherApiError("CA certificate and TLS bypass cannot be combined")
         self._ssl_context = ssl_context
+        self._api_version = api_version
 
     @property
     def host(self) -> str:
         """Return the hub host URL."""
         return self._host
+
+    @property
+    def api_version(self) -> str | None:
+        """Return the detected hub API version, or None before discovery."""
+        return self._api_version
+
+    def _record_hub_identity(self, data: dict[str, Any]) -> None:
+        self._api_version = "v3" if data.get("api_version") == "v3" else "v2"
 
     @property
     def _headers(self) -> dict[str, str]:
@@ -174,8 +208,8 @@ class LabTetherApiClient:
         return request_kwargs
 
     @staticmethod
-    async def _read_bounded_json_object(resp) -> dict[str, Any]:
-        """Read one bounded JSON object from a successful API response."""
+    async def _read_bounded_json(resp, *, expected_type: type = dict) -> Any:
+        """Read one bounded JSON value matching expected_type from a response."""
         content_length = resp.content_length
         if content_length is not None and content_length > MAX_API_RESPONSE_BYTES:
             raise LabTetherApiError("API response is too large")
@@ -197,8 +231,9 @@ class LabTetherApiClient:
             payload = json.loads(body)
         except (json.JSONDecodeError, UnicodeDecodeError) as err:
             raise LabTetherApiError("API returned invalid JSON") from err
-        if not isinstance(payload, dict):
-            raise LabTetherApiError("API returned an invalid response object")
+        if not isinstance(payload, expected_type):
+            kind = "list" if expected_type is list else "object"
+            raise LabTetherApiError(f"API returned an invalid response {kind}")
         return payload
 
     @staticmethod
@@ -224,6 +259,7 @@ class LabTetherApiClient:
         path: str,
         *,
         authenticated: bool = True,
+        expected_type: type = dict,
         **kwargs: Any,
     ) -> Any:
         """Make a bounded request, authenticated except for identity discovery."""
@@ -244,7 +280,7 @@ class LabTetherApiClient:
                 if resp.status < 200 or resp.status >= 300:
                     _LOGGER.debug("LabTether %s %s answered HTTP %s", method, path, resp.status)
                     raise LabTetherHubError(await self._hub_error_text(resp))
-                return await self._read_bounded_json_object(resp)
+                return await self._read_bounded_json(resp, expected_type=expected_type)
         except ClientSSLError as err:
             raise LabTetherApiError("TLS certificate verification failed") from err
         except asyncio.TimeoutError as err:
@@ -252,9 +288,13 @@ class LabTetherApiClient:
         except ClientError as err:
             raise LabTetherApiError("Connection failed") from err
 
-    async def _get(self, path: str, params: dict | None = None) -> Any:
+    async def _get(
+        self, path: str, params: dict | None = None, *, expected_type: type = dict
+    ) -> Any:
         """Make an authenticated GET request."""
-        return await self._request("GET", path, params=params)
+        return await self._request(
+            "GET", path, params=params, expected_type=expected_type
+        )
 
     async def _post(self, path: str, data: dict) -> Any:
         """Make an authenticated POST request."""
@@ -266,6 +306,7 @@ class LabTetherApiClient:
         data = await self._request("GET", "/", authenticated=False)
         if data.get("service") != "labtether-hub":
             raise LabTetherApiError("The endpoint is not a LabTether hub")
+        self._record_hub_identity(data)
 
     async def async_get_console_url(self) -> str | None:
         """Return the web console address the Hub names on its public root.
@@ -279,6 +320,7 @@ class LabTetherApiClient:
             return None
         if data.get("service") != "labtether-hub":
             return None
+        self._record_hub_identity(data)
         return console_url_or_none(data.get("console_url"))
 
     async def async_get_setup_preview(self) -> dict[str, Any]:
@@ -306,8 +348,65 @@ class LabTetherApiClient:
             "sources_label": ", ".join(sources) if sources else "none",
         }
 
+    async def _async_get_v3_assets(self) -> list[dict]:
+        """Fetch and normalize v3 Rust Hub node summaries."""
+        nodes = await self._get(API_V2_NODES, expected_type=list)
+        if len(nodes) > MAX_ASSETS_PER_RESPONSE:
+            raise LabTetherApiError(
+                f"API returned more than {MAX_ASSETS_PER_RESPONSE} assets"
+            )
+        validated_assets: list[dict[str, Any]] = []
+        seen_asset_ids: set[str] = set()
+        for node in nodes:
+            if not isinstance(node, dict):
+                raise LabTetherApiError("API returned an invalid asset record")
+            asset_id = _validated_asset_id(node.get("asset_id"), field="asset_id")
+            if asset_id == "hub":
+                raise LabTetherApiError("API returned a reserved asset id")
+            if asset_id in seen_asset_ids:
+                raise LabTetherApiError("API returned duplicate asset IDs")
+            seen_asset_ids.add(asset_id)
+            for field in ("name", "status", "platform", "type", "source"):
+                _validate_optional_asset_string(node, field)
+            if "metadata" in node and not isinstance(node["metadata"], dict):
+                raise LabTetherApiError("API returned invalid asset metadata")
+            if "capabilities" in node:
+                caps = node["capabilities"]
+                if not isinstance(caps, list) or not all(
+                    isinstance(item, str)
+                    and len(item) <= MAX_ASSET_FIELD_LENGTH
+                    and not any(ord(c) < 0x20 or ord(c) == 0x7F for c in item)
+                    for item in caps
+                ):
+                    raise LabTetherApiError("API returned invalid asset capabilities")
+            if "last_seen_unix" in node and (
+                isinstance(node["last_seen_unix"], bool)
+                or not isinstance(node["last_seen_unix"], int)
+            ):
+                raise LabTetherApiError("API returned an invalid asset last_seen_unix")
+            source = node.get("source") or "agent"
+            if source.lower() in EXCLUDED_SOURCES:
+                continue
+            metadata = dict(node["metadata"]) if "metadata" in node else {}
+            for key in ("platform", "capabilities", "last_seen_unix"):
+                if key in node:
+                    metadata[key] = node[key]
+            validated_assets.append(
+                {
+                    "id": asset_id,
+                    "name": node.get("name") or asset_id,
+                    "type": node.get("type") or "host",
+                    "source": source,
+                    "status": node.get("status") or "unknown",
+                    "metadata": metadata,
+                }
+            )
+        return validated_assets
+
     async def async_get_assets(self) -> list[dict]:
         """Get all assets, excluding HA-sourced ones to prevent circular mirroring."""
+        if self._api_version == "v3":
+            return await self._async_get_v3_assets()
         data = await self._get(API_ASSETS)
         if "assets" not in data:
             raise LabTetherApiError("API response is missing the assets collection")
@@ -347,6 +446,8 @@ class LabTetherApiClient:
 
     async def async_get_metrics_overview(self) -> dict[str, dict]:
         """Get latest metrics for all assets, keyed by asset_id."""
+        if self._api_version == "v3":
+            return {}
         data = await self._get(API_METRICS_OVERVIEW)
         entries = data.get("assets", [])
         if not isinstance(entries, list):
@@ -368,8 +469,27 @@ class LabTetherApiClient:
             result[asset_id] = metrics
         return result
 
+    async def _async_get_v3_firing_alerts_count(self) -> int:
+        """Count active alerts returned by the v3 Rust Hub."""
+        alerts = await self._get(API_V2_ALERTS, expected_type=list)
+        if len(alerts) > MAX_ALERT_INSTANCES:
+            raise LabTetherApiError("API alert list exceeded its safety limit")
+        count = 0
+        for alert in alerts:
+            if not isinstance(alert, dict):
+                raise LabTetherApiError("API returned an invalid alert record")
+            _validated_asset_id(alert.get("asset_id"), field="alert asset_id")
+            active = alert.get("active")
+            if not isinstance(active, bool):
+                raise LabTetherApiError("API returned an invalid alert active flag")
+            if active:
+                count += 1
+        return count
+
     async def async_get_firing_alerts_count(self) -> int:
         """Count every page, or fail instead of publishing a partial count."""
+        if self._api_version == "v3":
+            return await self._async_get_v3_firing_alerts_count()
         seen_ids: set[str] = set()
         firing_ids: set[str] = set()
         for offset in range(0, MAX_ALERT_INSTANCES + 1, ALERT_PAGE_SIZE):
@@ -398,6 +518,26 @@ class LabTetherApiClient:
                 raise LabTetherApiError("API alert pagination made no progress")
         raise LabTetherApiError("API alert pagination exceeded its safety limit")
 
+    async def _async_run_v3_power_action(
+        self, asset_id: str, action_id: str | None, params: dict | None
+    ) -> dict:
+        canonical_id = _validated_asset_id(asset_id)
+        key = action_id.strip().lower() if isinstance(action_id, str) else ""
+        mapped = _V3_POWER_ACTION_MAP.get(key)
+        if mapped is None:
+            raise LabTetherApiError("Unsupported power action for v3 hub")
+        action, force = mapped
+        body: dict[str, Any] = {"action": action, "force": force}
+        if isinstance(params, dict):
+            mac = params.get("mac_address")
+            if isinstance(mac, str) and mac.strip():
+                body["mac_address"] = mac.strip()
+            reason = params.get("reason")
+            if isinstance(reason, str):
+                body["reason"] = reason
+        path = API_V2_ASSET_POWER.format(asset_id=quote(canonical_id, safe=""))
+        return await self._post(path, body)
+
     async def async_run_action(
         self,
         asset_id: str,
@@ -407,6 +547,8 @@ class LabTetherApiClient:
         params: dict | None = None,
     ) -> dict:
         """Run an action on a LabTether asset."""
+        if self._api_version == "v3":
+            return await self._async_run_v3_power_action(asset_id, action_id, params)
         body: dict[str, Any] = {"type": action_type, "target": asset_id}
         if connector_id:
             body["connector_id"] = connector_id

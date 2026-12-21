@@ -20,6 +20,7 @@ def load_hub_ca_context(ca_certificate: str) -> ssl.SSLContext:
         if path.stat().st_size > MAX_CA_BUNDLE_BYTES:
             raise ValueError("CA PEM file is too large")
         context = ssl.create_default_context()
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
         if default_bundle := os.environ.get("REQUESTS_CA_BUNDLE"):
             context.load_verify_locations(cafile=default_bundle)
         context.load_verify_locations(cafile=str(path))
