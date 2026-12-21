@@ -12,6 +12,7 @@ permissions:
 
 env:
   DOCKER_BUILD_RECORD_UPLOAD: 'false'
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 # Two release runs must not race to move :latest or the hosted repository.
 concurrency:
