@@ -1,10 +1,8 @@
 #!/bin/bash
-# The hub-stop service's down script. On add-on stop, s6 brings the console
-# services down, then runs this, and only then sends every remaining process
-# TERM. The Hub (the container's main command) and the bundled Postgres used to
-# get that TERM together, so Postgres dropped the Hub's connection before the
-# Hub released its runtime lease ("live runtime lease release failed").
-# Stop the Hub first, wait for it, then shut Postgres down cleanly.
+# The hub-stop service's down script. On add-on stop, s6 runs this before
+# sending every remaining process TERM. Stop the Hub first, wait for it, then
+# shut Postgres down cleanly so Postgres does not drop the Hub's connection
+# before the Hub finishes shutting down.
 set -u
 
 log() { printf '[labtether-addon] %s\n' "$*"; }
@@ -20,7 +18,7 @@ wait_gone() { # pid, tenths of a second
 
 # The Hub runs as UID 10001 (run.sh drops to it before exec).
 hub_pid=""
-for pid in $(pidof labtether 2>/dev/null); do
+for pid in $(pidof labtether-hub-rs 2>/dev/null); do
   if [[ "$(awk '/^Uid:/ { print $2; exit }' "/proc/${pid}/status" 2>/dev/null)" == "10001" ]]; then
     hub_pid="${pid}"
     break

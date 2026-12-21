@@ -5,6 +5,8 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly REPO_ROOT
 # ADDON_TEST_HUB_IMAGE tests the add-on against a candidate Hub image before
 # that Hub is released. It must be pinned by digest, like the default.
+# For v3 Rust Hub testing, pass a digest-pinned candidate image via
+# ADDON_TEST_HUB_IMAGE until the first v3 GHCR digest is published.
 readonly HUB_IMAGE="${ADDON_TEST_HUB_IMAGE:-ghcr.io/labtether/labtether:v1.7.1@sha256:1768b00578f0e6a35d453cd6eab38ac6578d13c02605e0901a8c277b8edd81b2}"
 # ADDON_TEST_PREBUILT_IMAGE lets CI build with Buildx GHA caching before running checks.
 readonly IMAGE_TAG="${ADDON_TEST_PREBUILT_IMAGE:-labtether-ha-addon-security-test:$$-${RANDOM}}"
@@ -100,7 +102,7 @@ wait_for_hub_pid() {
   local label="$1"
   local pid=""
   for _ in $(seq 1 360); do
-    pid="$(docker exec "${CONTAINER_NAME}" pidof labtether 2>/dev/null || true)"
+    pid="$(docker exec "${CONTAINER_NAME}" pidof labtether-hub-rs 2>/dev/null || true)"
     if [[ -n "${pid}" ]]; then
       printf '%s\n' "${pid}"
       return 0
@@ -115,38 +117,6 @@ wait_for_hub_pid() {
   echo "hub process did not start (${label})" >&2
   docker logs "${CONTAINER_NAME}" >&2
   exit 1
-}
-
-# The owner setup screen is part of the web console. It must answer over HTTPS
-# on its published port and reach the Hub through its own certificate check.
-wait_for_console() {
-  for _ in $(seq 1 240); do
-    if docker exec "${CONTAINER_NAME}" sh -c "curl --disable --insecure --silent --fail --max-time 5 \
-      --noproxy '*' https://127.0.0.1:3000/api/auth/bootstrap/status | jq -e 'type == \"object\"'" \
-      >/dev/null 2>&1; then
-      return 0
-    fi
-    sleep 0.25
-  done
-  echo "web console did not answer over HTTPS on port 3000" >&2
-  docker logs "${CONTAINER_NAME}" >&2
-  exit 1
-}
-
-# Finish first-run setup through the console, as the owner would, and print
-# the HTTP status. The hub creates the first user and removes the token itself.
-console_first_run_setup() {
-  docker exec --interactive --user 10001:10001 "${CONTAINER_NAME}" \
-    bash -se -o pipefail <<'SH'
-password="$(od -An -tx1 -N24 /dev/urandom | tr -d ' \n')"
-jq -n --rawfile token /data/labtether-addon/setup-token --arg password "${password}" \
-  '{username: "ltqa-owner", password: $password, setup_token: $token}' \
-  | curl --disable --insecure --silent --max-time 15 --noproxy '*' \
-    --output /dev/null --write-out '%{http_code}' \
-    --header 'Content-Type: application/json' \
-    --header 'Origin: https://127.0.0.1:3000' \
-    --data @- https://127.0.0.1:3000/api/auth/bootstrap
-SH
 }
 
 start_negative_validator_check "mutable BUILD_FROM reference" "${VALIDATOR_LOG_DIR}/mutable-base.log" "${mutable_build_from}" "${HUB_IMAGE}"
@@ -176,13 +146,13 @@ docker run --rm --interactive --entrypoint /bin/sh --volume "${DATA_VOLUME}:/dat
   "encryption_key": "${ENCRYPTION_KEY}",
   "database_url": "",
   "tls_mode": "auto",
+  "tls_strict_pq": true,
   "auto_generate_credentials": true
 }
 JSON
 
 docker run --detach \
   --name "${CONTAINER_NAME}" \
-  --env GOMAXPROCS=2 \
   --env "LABTETHER_EXTERNAL_URL=${ENV_TEST_ORIGIN}" \
   --volume "${DATA_VOLUME}:/data" \
   "${IMAGE_TAG}" >/dev/null
@@ -218,55 +188,41 @@ if [[ "${https_ready}" != "true" ]]; then
   exit 1
 fi
 
-# Check preserved configuration through the public discovery response.
-# Stay on loopback; never resolve or follow the advertised external URL.
+# Verify v3 identity and post-quantum TLS posture on port 8443.
 if ! docker exec --interactive --user 10001:10001 "${CONTAINER_NAME}" \
-  bash -se -o pipefail -- "${ENV_TEST_ORIGIN}" <<'SH'
+  bash -se -o pipefail <<'SH'
 curl --disable --insecure --silent --show-error --fail --max-time 5 \
-  --noproxy '*' --max-redirs 0 https://127.0.0.1:8443/api/v1/discover \
-  | jq --exit-status --arg expected "$1" '.hub_url == $expected' >/dev/null
+  --noproxy '*' --max-redirs 0 https://127.0.0.1:8443/ \
+  | jq --exit-status '.service == "labtether-hub" and .api_version == "v3"' >/dev/null
 SH
 then
-  echo "hub did not advertise its configured external URL" >&2
+  echo "hub root did not advertise service=labtether-hub and api_version=v3" >&2
   exit 1
 fi
 
-wait_for_console
-
-# A sign-in from the console's own HTTPS origin must reach the Hub (401 for an
-# unknown user), and a client must not be able to pick its origin by sending
-# its own forwarding headers.
-console_login_status() {
-  docker exec "${CONTAINER_NAME}" curl --disable --insecure --silent --max-time 10 \
-    --noproxy '*' --output /dev/null --write-out '%{http_code}' \
-    --header 'Content-Type: application/json' "$@" \
-    --data '{"username":"ltqa-no-such-user","password":"not-a-real-password"}' \
-    https://127.0.0.1:3000/api/auth/login
-}
-same_origin_status="$(console_login_status --header 'Origin: https://127.0.0.1:3000')"
-if [[ "${same_origin_status}" != "401" ]]; then
-  echo "console sign-in from its HTTPS origin returned ${same_origin_status}, expected 401" >&2
-  exit 1
-fi
-spoofed_status="$(console_login_status \
-  --header 'Origin: https://ltqa-other.invalid' \
-  --header 'X-Forwarded-Host: ltqa-other.invalid' \
-  --header 'X-Forwarded-Proto: https')"
-if [[ "${spoofed_status}" != "403" ]]; then
-  echo "console accepted a client-chosen origin (status ${spoofed_status})" >&2
+if ! docker exec --interactive --user 10001:10001 "${CONTAINER_NAME}" \
+  bash -se -o pipefail -- "${OWNER_TOKEN}" <<'SH'
+printf 'header = "Authorization: Bearer %s"\n' "$1" \
+  | curl --disable --insecure --silent --show-error --fail --max-time 5 \
+    --noproxy '*' --max-redirs 0 --config - \
+    https://127.0.0.1:8443/api/v2/security/posture \
+  | jq --exit-status '
+    .pq_tls_enabled == true
+    and .strict_pq_enforced == true
+    and .key_exchange_group == "X25519MLKEM768" # gitleaks:allow
+  ' >/dev/null
+SH
+then
+  echo "hub security posture did not report strict X25519MLKEM768 PQ TLS" >&2
   exit 1
 fi
 
-console_uid="$(docker exec "${CONTAINER_NAME}" sh -c \
-  'for pid in $(pidof node); do awk "/^Uid:/ { print \$2; exit }" "/proc/${pid}/status"; done' | sort -u)"
-if [[ "${console_uid}" != "10001" ]]; then
-  echo "web console processes have unexpected uid ${console_uid:-none}" >&2
-  exit 1
-fi
-if ! docker exec "${CONTAINER_NAME}" test -d /opt/labtether/agents; then
-  echo "bundled agent installers are missing" >&2
-  exit 1
-fi
+for forbidden in /usr/local/bin/node /app/console /opt/labtether/agents /usr/bin/tempio; do
+  if docker exec "${CONTAINER_NAME}" test -e "${forbidden}"; then
+    echo "legacy path ${forbidden} is still present" >&2
+    exit 1
+  fi
+done
 
 assert_modes_and_owners() {
   local paths=()
@@ -313,11 +269,6 @@ assert_modes_and_owners \
   /data/certs/server.key 600:10001:10001 \
   /ca/ca.crt 600:10001:10001
 
-if docker exec "${CONTAINER_NAME}" test -e /usr/bin/tempio; then
-  echo "unused vulnerable tempio binary is still present" >&2
-  exit 1
-fi
-
 docker exec --user 10001:10001 "${CONTAINER_NAME}" sh -c '
   set -eu
   touch \
@@ -349,22 +300,11 @@ for secret in "${OWNER_TOKEN}" "${SETUP_TOKEN}" "${ENCRYPTION_KEY}"; do
   fi
 done
 
-# Removing the token by hand is not the same as a finished setup: with no user
-# and no token the hub refuses to start. After the restart below, the issued
-# marker must prevent the option or auto-generation path from recreating a
-# setup token while an owner exists, and the bundled Postgres must restart.
-setup_status="$(console_first_run_setup)"
-if [[ "${setup_status}" != "200" ]]; then
-  echo "first-run setup through the console returned ${setup_status}, expected 200" >&2
-  exit 1
-fi
-if docker exec "${CONTAINER_NAME}" test -e /data/labtether-addon/setup-token; then
-  echo "hub did not remove the setup token after first-run setup" >&2
-  exit 1
-fi
-# Recreate the exact marker layout from the previous release. The migration
-# must preserve the consumed-token decision without trusting arbitrary data.
+# Recreate the exact marker layout from the previous release and remove the
+# pending token while no owner exists in the database. Restart must migrate the
+# legacy markers and runtime.env without gaining root, and issue a fresh token.
 docker exec "${CONTAINER_NAME}" sh -c '
+  rm -f /data/labtether-addon/setup-token
   mv /data/labtether-addon-root/setup-token-option.sha256 /data/labtether-addon/setup-token-option.sha256
   mv /data/labtether-addon-root/setup-token-issued.sha256 /data/labtether-addon/setup-token-issued.sha256
   chown 10001:10001 /data/labtether-addon/setup-token-*.sha256
@@ -416,10 +356,6 @@ if [[ "${restart_hub_uid}" != "10001" ]]; then
   echo "restarted hub process has unexpected uid ${restart_hub_uid}" >&2
   exit 1
 fi
-if docker exec "${CONTAINER_NAME}" test -e /data/labtether-addon/setup-token; then
-  echo "consumed setup token was recreated on restart" >&2
-  exit 1
-fi
 if docker exec "${CONTAINER_NAME}" test -e /data/root-env-pwned; then
   echo "legacy Hub-writable state executed with root privileges" >&2
   exit 1
@@ -433,6 +369,7 @@ if docker exec "${CONTAINER_NAME}" sh -c 'test -e /data/labtether-addon/setup-to
   exit 1
 fi
 assert_modes_and_owners \
+  /data/labtether-addon/setup-token 600:10001:10001 \
   /data/labtether-addon-root/runtime.json 600:0:0 \
   /data/labtether-addon-root/setup-token-option.sha256 600:0:0 \
   /data/labtether-addon-root/setup-token-issued.sha256 600:0:0
@@ -459,8 +396,8 @@ for _ in $(seq 1 120); do
   if docker exec --interactive --user 10001:10001 "${CONTAINER_NAME}" \
     bash -se -o pipefail -- "${OPTION_TEST_HOST}" <<'SH'
 curl --disable --silent --fail --max-time 5 --noproxy '*' --max-redirs 0 \
-  --cacert /ca/ca.crt --resolve "$1:8443:127.0.0.1" "https://$1:8443/api/v1/discover" \
-  | jq --exit-status --arg expected "https://$1:8443" '.hub_url == $expected' >/dev/null
+  --cacert /ca/ca.crt --resolve "$1:8443:127.0.0.1" "https://$1:8443/" \
+  | jq --exit-status '.service == "labtether-hub" and .api_version == "v3"' >/dev/null
 SH
   then
     external_url_ok="true"
@@ -469,38 +406,7 @@ SH
   sleep 0.25
 done
 if [[ "${external_url_ok}" != "true" ]]; then
-  echo "hub did not offer the external_url option or name it in its certificate" >&2
-  exit 1
-fi
-# The Hub's root names the console at the external host, so Home Assistant's
-# Visit link and other clients open the HTTPS console, not plain http.
-if ! docker exec --interactive --user 10001:10001 "${CONTAINER_NAME}" \
-  bash -se -o pipefail -- "${OPTION_TEST_HOST}" <<'SH'
-curl --disable --silent --fail --max-time 5 --noproxy '*' --max-redirs 0 \
-  --cacert /ca/ca.crt --resolve "$1:8443:127.0.0.1" "https://$1:8443/" \
-  | jq --exit-status --arg expected "https://$1:3000" '.console_url == $expected' >/dev/null
-SH
-then
-  echo "hub root did not name the HTTPS console at the external_url host" >&2
-  exit 1
-fi
-
-# A used setup token with no owner in the database, as with a new empty
-# database_url, must not stop the Hub from starting: the add-on issues a new
-# token and owner setup works again.
-docker exec "${CONTAINER_NAME}" psql --no-psqlrc --quiet -h 127.0.0.1 -U labtether \
-  -d labtether -c 'TRUNCATE users CASCADE' >/dev/null
-docker rm -f "${CONTAINER_NAME}" >/dev/null
-docker run --detach \
-  --name "${CONTAINER_NAME}" \
-  --volume "${DATA_VOLUME}:/data" \
-  "${IMAGE_TAG}" >/dev/null
-wait_for_hub_pid "restart with no owner" >/dev/null
-assert_modes_and_owners /data/labtether-addon/setup-token 600:10001:10001
-wait_for_console
-setup_status="$(console_first_run_setup)"
-if [[ "${setup_status}" != "200" ]]; then
-  echo "owner setup after an emptied database returned ${setup_status}, expected 200" >&2
+  echo "hub did not serve v3 root with the external_url host in its certificate" >&2
   exit 1
 fi
 

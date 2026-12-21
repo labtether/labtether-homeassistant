@@ -47,7 +47,11 @@ def test_hub_drops_to_dedicated_nonroot_user_with_scoped_writable_paths():
     dockerfile = DOCKERFILE.read_text()
 
     assert "adduser -S -D -H -u 10001" in dockerfile
-    assert 'exec su-exec "${HUB_USER}:${HUB_GROUP}" /usr/local/bin/labtether' in run_script
+    assert "/usr/local/bin/labtether-hub-rs" in dockerfile
+    assert "/usr/local/bin/node" not in dockerfile
+    assert "/app/console/" not in dockerfile
+    assert 'exec su-exec "${HUB_USER}:${HUB_GROUP}" /usr/local/bin/labtether-hub-rs' in run_script
+    assert "pidof labtether-hub-rs" in run_script
     assert 'chown root:root /data' in run_script
     assert 'chmod 0711 /data' in run_script
     assert 'chown -RhP postgres:postgres "${pgdata}"' in run_script
@@ -113,8 +117,11 @@ def test_addon_publishes_https_only_by_default():
 
     assert config["ports"]["8080/tcp"] is None
     assert config["ports"]["8443/tcp"] == 8443
-    # The owner setup screen is in the web console, served over HTTPS here.
-    assert config["ports"]["3000/tcp"] == 3000
+    assert "3000/tcp" not in config["ports"]
+    assert "webui" not in config
+    assert config["options"]["tls_strict_pq"] is True
+    assert config["schema"]["tls_strict_pq"] == "bool"
+    assert "LABTETHER_TLS_STRICT_PQ" in entrypoint_source()
 
 
 def test_addon_bundles_pg16_and_pg18_for_safe_inplace_upgrade():

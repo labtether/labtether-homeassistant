@@ -348,6 +348,7 @@ SETUP_TOKEN_OPT="$(read_option_string "labtether_setup_token")"
 ENCRYPTION_KEY_OPT="$(read_option_string "encryption_key")"
 DATABASE_URL_OPT="$(read_option_string "database_url")"
 TLS_MODE_OPT="$(read_option_string "tls_mode")"
+TLS_STRICT_PQ_OPT="$(read_option_bool "tls_strict_pq" "true")"
 EXTERNAL_URL_OPT="$(read_option_string "external_url")"
 
 GENERATED_KEYS=()
@@ -459,11 +460,16 @@ if [[ -z "${TLS_MODE_OPT}" ]]; then
   TLS_MODE_OPT="auto"
 fi
 
-# Export runtime env expected by LabTether hub.
-export API_PORT=8080
+# Export runtime env expected by LabTether Rust hub.
 export LABTETHER_HTTP_PORT=8080
 export LABTETHER_HTTPS_PORT=8443
 export LABTETHER_TLS_MODE="${TLS_MODE_OPT}"
+export LABTETHER_TLS_STRICT_PQ="${TLS_STRICT_PQ_OPT}"
+if [[ "${TLS_MODE_OPT}" == "disabled" ]]; then
+  export LABTETHER_LISTEN_ADDR="0.0.0.0:8080"
+else
+  export LABTETHER_LISTEN_ADDR="0.0.0.0:8443"
+fi
 # The address other machines use to reach the Hub. The Hub names its host in
 # the certificate and offers it in Add device. Without it the certificate names
 # only the add-on's own container addresses.
@@ -471,30 +477,16 @@ external_url_pattern='^https://[]A-Za-z0-9.:[-]+/?$'
 if [[ -n "${EXTERNAL_URL_OPT}" ]]; then
   if [[ "${EXTERNAL_URL_OPT}" =~ ${external_url_pattern} ]]; then
     export LABTETHER_EXTERNAL_URL="${EXTERNAL_URL_OPT%/}"
-    # The console is HTTPS on port 3000 of the same host. The Hub names this
-    # address on its root page, and the integration's Visit link opens it.
-    if [[ "${TLS_MODE_OPT}" != "disabled" ]]; then
-      external_authority="${LABTETHER_EXTERNAL_URL#https://}"
-      if [[ "${external_authority}" == \[* ]]; then
-        external_host="${external_authority%%]*}]"
-      else
-        external_host="${external_authority%%:*}"
-      fi
-      export LABTETHER_CONSOLE_URL="https://${external_host}:3000"
-    fi
   else
     log "external_url ignored: use https://host or https://host:port with no path"
   fi
 fi
 export LABTETHER_DATA_DIR=/data
 export LABTETHER_AGENT_CACHE_DIR="${HUB_AGENT_CACHE_DIR}"
-export LABTETHER_AGENT_DIR=/opt/labtether/agents
 export LABTETHER_CA_SHARE_DIR="${HUB_CA_SHARE_DIR}"
 export LABTETHER_ENV=production
 export LABTETHER_OWNER_TOKEN
 export LABTETHER_API_TOKEN="${LABTETHER_OWNER_TOKEN}"
-# The web console service reads this file to call the Hub API.
-export LABTETHER_API_TOKEN_FILE="${HUB_RUNTIME_DIR}/api-token"
 export LABTETHER_ADMIN_PASSWORD
 export LABTETHER_ENCRYPTION_KEY
 export DATABASE_URL
@@ -520,10 +512,10 @@ export HOME="${HUB_HOME_DIR}"
 export TMPDIR="${HUB_RUNTIME_DIR}/tmp"
 
 if [[ "${SETUP_TOKEN_GENERATED}" == "true" ]]; then
-  log "created a one-time setup token for the console's owner setup screen; logs never show token values"
+  log "created a one-time setup token for first-run owner setup; logs never show token values"
   log "to choose the token, set labtether_setup_token on the add-on's Configuration tab and restart the add-on"
 fi
 
-log "starting LabTether hub as ${HUB_USER} (uid=$(id -u "${HUB_USER}"), tls_mode=${LABTETHER_TLS_MODE})"
+log "starting LabTether hub as ${HUB_USER} (uid=$(id -u "${HUB_USER}"), tls_mode=${LABTETHER_TLS_MODE}, strict_pq=${LABTETHER_TLS_STRICT_PQ})"
 cd /
-exec su-exec "${HUB_USER}:${HUB_GROUP}" /usr/local/bin/labtether
+exec su-exec "${HUB_USER}:${HUB_GROUP}" /usr/local/bin/labtether-hub-rs

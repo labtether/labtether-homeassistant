@@ -28,13 +28,10 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 # PG 16 -> 18 -> 19 path aligned with Alpine 3.24 and 3.25 overlap).
 RUN apk add --no-cache \
   bash=5.3.9-r1 \
-  c-ares=1.34.9-r0 \
   ca-certificates=20261020-r0 \
   jq=1.8.2-r0 \
-  libatomic=15.2.0-r5 \
   libcrypto3=3.5.10-r0 \
   libssl3=3.5.10-r0 \
-  libstdc++=15.2.0-r5 \
   postgresql16=16.16-r0 \
   postgresql16-client=16.16-r0 \
   postgresql18=18.7-r0 \
@@ -48,25 +45,13 @@ RUN apk add --no-cache \
   && install -d -m 0700 -o labtether -g labtether /home/labtether \
   && rm -f /usr/bin/tempio
 
-COPY --from=hub /usr/local/bin/labtether /usr/local/bin/labtether
-# The web console holds the owner setup screen. Both images use Alpine 3.24, so
-# the Hub image's Node binary runs here with libstdc++ and libatomic added above. Code
-# stays root-owned; the console may write only its Next.js cache.
-COPY --from=hub /usr/local/bin/node /usr/local/bin/node
-COPY --from=hub --chown=root:root /app/console/ /app/console/
-# Agent installers are baked into the Hub release image; the Hub no longer
-# downloads them at runtime.
-COPY --from=hub --chown=root:root /opt/labtether/agents/ /opt/labtether/agents/
+COPY --from=hub /usr/local/bin/labtether-hub-rs /usr/local/bin/labtether-hub-rs
 COPY addon/labtether/run.sh /run.sh
 COPY addon/labtether/lib/ /usr/local/lib/labtether-addon/
 COPY addon/labtether/rootfs/ /
 COPY --from=reference-validator /immutable-inputs-verified /immutable-inputs-verified
-RUN chmod +x /run.sh \
-    /etc/s6-overlay/s6-rc.d/console/run \
-    /etc/s6-overlay/s6-rc.d/console-front/run \
-  && install -d -m 0700 -o labtether -g labtether /app/console/.next/cache \
-  && /usr/local/bin/node --version >/dev/null \
-  && test -f /app/console/server.js \
+RUN chmod +x /run.sh /usr/local/bin/labtether-hub-rs \
+  && test -x /usr/local/bin/labtether-hub-rs \
   && rm -f /immutable-inputs-verified
 
 # The entrypoint needs root only to prepare mounted volumes and start the local

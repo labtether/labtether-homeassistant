@@ -4,10 +4,8 @@ This add-on runs the LabTether hub inside Home Assistant.
 
 ## What it does
 
-- Starts the LabTether hub binary (`cmd/labtether`) inside the add-on container.
-- Serves the LabTether web console over HTTPS on port `3000`, including the
-  one-time owner setup screen.
-- Includes the agent installers from the matching Hub release.
+- Starts the Rust LabTether Hub binary (`labtether-hub-rs`) inside the add-on container.
+- Serves the LabTether API and agent connections over post-quantum TLS 1.3 on port `8443`.
 - Supports either:
   - external Postgres via `database_url`, or
   - bundled local PostgreSQL 18 initialized in `/data/postgres` when `database_url` is empty (existing PostgreSQL 16 data directories upgrade automatically in place via `pg_upgrade`; keep `1.2x` database size plus `64 MiB` free on `/data`).
@@ -22,6 +20,7 @@ This add-on runs the LabTether hub inside Home Assistant.
 - `encryption_key` (optional when `auto_generate_credentials=true`; must decode to 32 bytes)
 - `database_url` (optional; leave empty for local Postgres)
 - `tls_mode` (`auto`, `disabled`)
+- `tls_strict_pq` (`true` by default; requires hybrid `X25519MLKEM768` TLS 1.3 on port `8443`)
 - `external_url` (optional; the address other machines use to reach the Hub)
 - `auto_generate_credentials` (`true` recommended for first install)
 
@@ -58,10 +57,9 @@ and fails before building if it cannot obtain one.
 
 ## Notes
 
-- The web console and Hub API use the Hub's own certificate on ports `3000` and `8443`.
-- For LabTether devices, sensors and power switches in Home Assistant, install
-  the LabTether integration from this repository's
-  `custom_components/labtether` folder.
+- The Hub API serves post-quantum TLS 1.3 on port `8443` by default (plain HTTP on port `8080` only when `tls_mode` is `disabled`).
+- LabTether desktop/mobile apps, agents, and the integration in
+  `custom_components/labtether` connect over port `8443`.
 
 ## Release automation
 

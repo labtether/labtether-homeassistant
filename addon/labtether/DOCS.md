@@ -5,25 +5,17 @@ under **Settings > Apps > App store** (**Settings > Add-ons > Add-on Store**
 before Home Assistant 2026.2). The branch suffix selects the published add-on
 repository layout.
 
-## Web console
+## Connecting clients
 
-Open the web console at `https://<home-assistant-host>:3000`, or use
-**Open Web UI** on the add-on page. On first start, create the owner account
-on the one-time owner setup screen with the setup token described below.
+This add-on runs the Rust LabTether Hub (`labtether-hub-rs`). Connect the
+LabTether desktop app, mobile app, agents, and Home Assistant integration to
+`https://<home-assistant-host>:8443`.
 
-The console uses the Hub's own certificate, the same one served on port 8443.
-That certificate names the add-on's own container addresses, plus the host in
-`external_url` when you set it. Set `external_url` to the address you open the
-console with, then trust the Hub's certificate authority (download it from
-`https://<home-assistant-host>:8443/api/v1/ca.crt`). Until both are done, the
-browser shows a certificate warning. Sign-in needs HTTPS, so keep the default `tls_mode`
-unless you put your own HTTPS proxy in front of port 3000. That proxy must send
-`X-Forwarded-Proto` and the browser's `Host` (or `X-Forwarded-Host`).
-
-The add-on includes the agent installers from the matching Hub release, so you
-can add devices from the console. Agents on other machines check the Hub's
-certificate against the address they connect to, so set `external_url` before
-you add devices.
+With `tls_mode: auto`, the Hub creates its own certificate authority and serves
+post-quantum TLS 1.3 on port `8443`. Set `external_url` to the address clients
+use, then trust the Hub's certificate authority (saved to `/ca/ca.crt` inside
+the add-on). Agents and apps check the Hub's certificate against the address
+they connect to, so set `external_url` before adding devices.
 
 For the LabTether integration on the same Home Assistant, use the same
 `external_url` as the hub URL and the CA file as the CA path.
@@ -31,27 +23,27 @@ For the LabTether integration on the same Home Assistant, use the same
 ## Configuration
 
 - `labtether_owner_token`: owner API token (optional when `auto_generate_credentials=true`)
-- `labtether_admin_password`: optional owner password. At first start the add-on creates the owner account with the user name `admin` and this password. Leave blank to use the one-time owner setup screen instead.
-- `labtether_setup_token`: optional one-time token for the owner setup screen. When blank, a fresh token is generated if `auto_generate_credentials=true`.
+- `labtether_admin_password`: optional owner password. At first start the add-on creates the owner account with the user name `admin` and this password. Leave blank to use the one-time setup token flow instead.
+- `labtether_setup_token`: optional one-time token for first-run owner setup. When blank, a fresh token is generated if `auto_generate_credentials=true`.
 - `encryption_key`: base64 key that decodes to 32 bytes (optional when `auto_generate_credentials=true`)
 - `database_url`: optional Postgres DSN. Leave blank to use bundled local PostgreSQL 18 in `/data/postgres`.
   Existing PostgreSQL 16 data directories upgrade automatically in place via `pg_upgrade` on first start.
   Keep free space on `/data` equal to at least `1.2x` the database size plus `64 MiB`, and take a Home Assistant add-on backup before upgrading.
   The temporary backup at `/data/postgres-pre-18-backup` is removed once PostgreSQL 18 starts and serves the `labtether` database.
 - `tls_mode`: `auto` (default) or `disabled`.
-  - `auto`: the Hub creates its own certificate authority and serves HTTPS on
-    port 8443.
-  - `disabled`: the Hub serves plain HTTP on port 8080 only, and the console
-    plain HTTP on port 3000, for use behind your own HTTPS proxy. Port 8080 is
-    not published by default; map it under **Network**.
+  - `auto`: the Hub creates its own certificate authority and serves
+    post-quantum HTTPS on port `8443`.
+  - `disabled`: the Hub serves plain HTTP on port `8080`, for use behind your
+    own HTTPS proxy. Port `8080` is not published by default; map it under
+    **Network**.
+- `tls_strict_pq`: `true` (default) or `false`. Requires hybrid
+  `X25519MLKEM768` TLS 1.3 key exchange on port `8443`. Disable only if a client
+  cannot negotiate post-quantum TLS 1.3.
 - `external_url`: the address other machines use to reach the Hub, for
-  example `https://192.168.1.20:8443` or `https://homeassistant.local:8443`
+  example `https://192.0.2.10:8443` or `https://hub.example.test:8443`
   (`https://`, a host and an optional port, no path). The Hub adds that host to
-  its certificate and offers this address in **Add device**. With the default
-  `tls_mode`, the Hub also names `https://<that host>:3000` as its console
-  address, which the LabTether integration's **Visit** link opens. Leave it
-  blank and browsers and agents on other machines refuse the Hub's
-  certificate, even after you trust its certificate authority.
+  its certificate. Leave it blank and clients on other machines refuse the
+  Hub's certificate, even after trusting its certificate authority.
 - `auto_generate_credentials`: when enabled, missing required service credentials and first-run setup token are generated securely.
 
 ## Generated credentials
@@ -120,13 +112,13 @@ shared files.
 
 Default exposed ports:
 
-- `3000/tcp`: web console (HTTPS)
-- `8443/tcp`: Hub API and agent connections (HTTPS)
+- `8443/tcp`: Hub API and agent connections (post-quantum HTTPS)
 
-The internal HTTP redirect listener on port `8080` is not published by default.
+The plain HTTP listener on port `8080` is not published by default and is used
+only when `tls_mode` is `disabled`.
 
 ## Notes
 
-This add-on runs the LabTether Hub and its web console. For LabTether devices,
-sensors and power switches in Home Assistant, install the LabTether integration
-from this repository's `custom_components/labtether` folder.
+This add-on runs the Rust LabTether Hub (`labtether-hub-rs`). For LabTether
+devices, sensors and power switches in Home Assistant, install the LabTether
+integration from this repository's `custom_components/labtether` folder.

@@ -8,12 +8,12 @@ configuration:
     name: Owner password
     description: >-
       Creates the owner account, user name admin, with this password at first
-      start. Leave it empty to create the owner on the console's setup screen.
+      start. Leave it empty to use first-run owner setup.
   labtether_setup_token:
     name: Setup token
     description: >-
-      One-time token for the console's owner setup screen. Leave it empty to
-      have one created when Create missing credentials is on.
+      One-time token for first-run owner setup. Leave it empty to have one
+      created when Create missing credentials is on.
   encryption_key:
     name: Encryption key
     description: >-
@@ -27,19 +27,24 @@ configuration:
   tls_mode:
     name: TLS mode
     description: >-
-      auto serves HTTPS with the Hub's own certificate authority. disabled
-      serves plain HTTP, for use behind your own HTTPS proxy.
+      auto serves post-quantum HTTPS on port 8443 with the Hub's own
+      certificate authority. disabled serves plain HTTP on port 8080, for use
+      behind your own HTTPS proxy.
+  tls_strict_pq:
+    name: Require post-quantum TLS
+    description: >-
+      Requires hybrid X25519MLKEM768 TLS 1.3 key exchange on port 8443. Turn
+      this off only if a client cannot negotiate post-quantum TLS 1.3.
   external_url:
     name: External URL
     description: >-
       The address other machines use to reach the Hub, for example
-      https://192.168.1.20:8443. The Hub adds this host to its certificate.
+      https://192.0.2.10:8443. The Hub adds this host to its certificate.
   auto_generate_credentials:
     name: Create missing credentials
     description: >-
       Creates a missing owner API token, encryption key or setup token at start
       and saves them in /data/labtether-addon-root/generated-credentials.txt.
 network:
-  3000/tcp: Web console
-  8080/tcp: HTTP redirect and health check
+  8080/tcp: Plain HTTP API (when tls_mode is disabled)
   8443/tcp: Hub API and agent connections
