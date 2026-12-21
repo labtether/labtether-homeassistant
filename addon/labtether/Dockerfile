@@ -23,8 +23,9 @@ FROM ${BUILD_FROM}
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-# Keep PostgreSQL 16 data directories usable; a major upgrade needs an explicit
-# pg_upgrade or dump/restore path before changing the persisted database format.
+# Bundle PostgreSQL 18 as the active server alongside PostgreSQL 16 so existing
+# /data/postgres PG 16 clusters upgrade in-place via pg_upgrade (step 1 of the
+# PG 16 -> 18 -> 19 path aligned with Alpine 3.24 and 3.25 overlap).
 RUN apk add --no-cache \
   bash=5.3.9-r1 \
   c-ares=1.34.9-r0 \
@@ -36,7 +37,12 @@ RUN apk add --no-cache \
   libstdc++=15.2.0-r5 \
   postgresql16=16.16-r0 \
   postgresql16-client=16.16-r0 \
+  postgresql18=18.7-r0 \
+  postgresql18-client=18.7-r0 \
   su-exec=0.3-r0 \
+  && test -x /usr/libexec/postgresql16/postgres \
+  && test -x /usr/libexec/postgresql18/postgres \
+  && test -x /usr/libexec/postgresql18/pg_upgrade \
   && addgroup -S -g 10001 labtether \
   && adduser -S -D -H -u 10001 -G labtether -h /home/labtether -s /sbin/nologin labtether \
   && install -d -m 0700 -o labtether -g labtether /home/labtether \

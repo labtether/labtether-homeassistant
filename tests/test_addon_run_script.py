@@ -117,6 +117,28 @@ def test_addon_publishes_https_only_by_default():
     assert config["ports"]["3000/tcp"] == 3000
 
 
+def test_addon_bundles_pg16_and_pg18_for_safe_inplace_upgrade():
+    dockerfile = DOCKERFILE.read_text()
+    run_script = RUN_SCRIPT.read_text()
+    pg_helper = (RUN_HELPERS / "postgres.sh").read_text()
+
+    for pkg in (
+        "postgresql16=16.16-r0",
+        "postgresql16-client=16.16-r0",
+        "postgresql18=18.7-r0",
+        "postgresql18-client=18.7-r0",
+    ):
+        assert pkg in dockerfile
+    assert "source /usr/local/lib/labtether-addon/postgres.sh" in run_script
+    assert "/usr/libexec/postgresql16" in pg_helper
+    assert "/usr/libexec/postgresql18" in pg_helper
+    assert "check_upgrade_disk_headroom" in pg_helper
+    assert "--no-data-checksums" in pg_helper
+    assert "--data-checksums" in pg_helper
+    assert "assert_safe_pg_dir" in pg_helper
+    assert "unsupported local postgres major version" in pg_helper
+
+
 def test_cross_tls_verifier_rejects_http_before_reading_tokens():
     """The credential recipient must be authenticated before secret reads."""
     result = subprocess.run(
