@@ -21,6 +21,7 @@ permissions:
 
 env:
   DOCKER_BUILD_RECORD_UPLOAD: 'false'
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
   line-limit:
@@ -38,9 +39,9 @@ jobs:
           sha="$(python3 -c 'import sys; sys.path.insert(0, "scripts/ci"); import importlib.util; s=importlib.util.spec_from_file_location("c", "scripts/ci/check-line-limit.py"); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); print(m.CLOC_SHA256)')"
           test -n "${sha}"
           echo "sha256=${sha}" >> "${GITHUB_OUTPUT}"
-      - name: Cache cloc 2.10
+      - name: Restore cloc 2.10
         id: cloc-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/cloc-2.10
           key: cloc-2.10-${{ steps.cloc-meta.outputs.sha256 }}
@@ -53,6 +54,12 @@ jobs:
             https://raw.githubusercontent.com/AlDanial/cloc/eb5cef64db2b2d4380f501568cc584b7cab4ba50/cloc \
             --output "${RUNNER_TEMP}/cloc-2.10/cloc"
           echo "${{ steps.cloc-meta.outputs.sha256 }}  ${RUNNER_TEMP}/cloc-2.10/cloc" | sha256sum --check -
+      - name: Save pinned cloc 2.10
+        if: github.event_name != 'pull_request' && steps.cloc-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/cloc-2.10
+          key: cloc-2.10-${{ steps.cloc-meta.outputs.sha256 }}
       - name: Check line-limit gate behavior
         env:
           LABTETHER_CLOC: ${{ runner.temp }}/cloc-2.10/cloc
