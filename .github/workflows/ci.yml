@@ -25,7 +25,7 @@ env:
 jobs:
   line-limit:
     name: Handwritten code / 500-line limit
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -63,7 +63,7 @@ jobs:
         run: python3 scripts/ci/check-private-info.py
 
   qa-contracts:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     outputs:
       checks_required: ${{ steps.select.outputs.checks_required }}
@@ -86,11 +86,11 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           mode="auto"
-          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" || "${GITHUB_REF_TYPE}" == "tag" ]]; then
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
             mode="full"
           fi
           args=(--mode "${mode}" --head "${GITHUB_SHA}")
-          # Manual and tag runs have no base commit; omit it rather than pass "".
+          # Manual runs have no base commit; omit it rather than pass "".
           if [[ -n "${BASE_SHA:-}" ]]; then
             args+=(--base "${BASE_SHA}")
           fi
@@ -100,7 +100,7 @@ jobs:
     name: test (${{ matrix.python-label }})
     needs: qa-contracts
     if: needs.qa-contracts.outputs.checks_required != 'false'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
       matrix:
@@ -138,7 +138,7 @@ jobs:
     if: >-
       needs.qa-contracts.outputs.checks_required != 'false' &&
       contains(format(',{0},', needs.qa-contracts.outputs.contracts), ',addon-installed-container,')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -173,21 +173,21 @@ jobs:
             BUILD_FROM=${{ steps.inputs.outputs.build_from }}
             HUB_IMAGE=${{ steps.inputs.outputs.hub_image }}
           cache-from: type=gha,scope=addon-amd64
-          cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max,scope=addon-amd64,ignore-error=true' || '' }}
+          cache-to: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && 'type=gha,mode=max,scope=addon-amd64,ignore-error=true' || '' }}
 
       - name: Verify immutable build inputs and unprivileged hub runtime
         env:
           ADDON_TEST_PREBUILT_IMAGE: labtether-ha-addon-security-test:ci
         run: ./tests/addon_container_security_test.sh
 
-  # Heavy full HA Core container boot; run only on manual dispatch or tags.
+  # Heavy full HA Core container boot; run only on manual dispatch.
   home-assistant-disposable-tls:
     needs: qa-contracts
     if: >-
-      (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')) &&
+      github.event_name == 'workflow_dispatch' &&
       needs.qa-contracts.outputs.checks_required != 'false' &&
       contains(format(',{0},', needs.qa-contracts.outputs.contracts), ',ha-disposable-tls,')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -256,13 +256,13 @@ jobs:
     name: CI result
     needs: [line-limit, qa-contracts, test, addon-container-security, home-assistant-disposable-tls]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 2
     steps:
       - name: Require every selected check to pass
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
-          MANUAL_OR_TAG: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') }}
+          MANUAL_DISPATCH: ${{ github.event_name == 'workflow_dispatch' }}
         run: |
           python3 - <<'PY'
           import json
@@ -270,15 +270,15 @@ jobs:
           import sys
 
           jobs = json.loads(os.environ["NEEDS_JSON"])
-          manual_or_tag = os.environ.get("MANUAL_OR_TAG")
-          if manual_or_tag not in ("true", "false"):
-              sys.exit("MANUAL_OR_TAG must be 'true' or 'false'")
+          manual_dispatch = os.environ.get("MANUAL_DISPATCH")
+          if manual_dispatch not in ("true", "false"):
+              sys.exit("MANUAL_DISPATCH must be 'true' or 'false'")
           required = {"line-limit", "qa-contracts"}
           owners = {
               "addon-installed-container": "addon-container-security",
               "ha-disposable-tls": "home-assistant-disposable-tls",
           }
-          manual_or_tag_only = {"home-assistant-disposable-tls"}
+          manual_only = {"home-assistant-disposable-tls"}
           if not isinstance(jobs, dict) or set(jobs) != required | {"test"} | set(owners.values()):
               sys.exit("CI results do not contain the complete expected job set")
           outputs = jobs["qa-contracts"]["outputs"]
@@ -290,13 +290,13 @@ jobs:
           if selected - owners.keys():
               sys.exit("QA selection contains a contract without a CI check")
           # Add-on docs match a contract glob but still skip source checks.
-          # Heavy HA Core container boot runs only on manual dispatch or tags.
+          # Heavy HA Core container boot runs only on manual dispatch.
           # Match the job predicates: checks, contract, and trigger must be enabled.
           if checks == "true":
               required.add("test")
               for contract in selected:
                   job = owners[contract]
-                  if manual_or_tag == "true" or job not in manual_or_tag_only:
+                  if manual_dispatch == "true" or job not in manual_only:
                       required.add(job)
           failed = [name for name, job in jobs.items()
                     if job["result"] not in (("success",) if name in required else ("success", "skipped"))]

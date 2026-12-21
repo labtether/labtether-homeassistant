@@ -29,36 +29,6 @@ def _make_coordinator(assets, metrics=None, alerts=0):
     return coord
 
 
-def test_cpu_sensor_value():
-    """CPU sensor should return cpu_used_percent from metrics."""
-    coord = _make_coordinator(
-        [{"id": "a1", "name": "Node1", "type": "hypervisor-node", "source": "proxmox", "status": "online", "metadata": {}}],
-        metrics={"a1": {"cpu_used_percent": 45.5}},
-    )
-    sensor = LabTetherCpuSensor(coord, "a1")
-    assert sensor.native_value == 45.5
-
-
-def test_memory_sensor_value():
-    """Memory sensor should return memory_used_percent."""
-    coord = _make_coordinator(
-        [{"id": "a1", "name": "Node1", "type": "vm", "source": "proxmox", "status": "online", "metadata": {}}],
-        metrics={"a1": {"memory_used_percent": 72.0}},
-    )
-    sensor = LabTetherMemorySensor(coord, "a1")
-    assert sensor.native_value == 72.0
-
-
-def test_disk_sensor_value():
-    """Disk sensor should return disk_used_percent."""
-    coord = _make_coordinator(
-        [{"id": "a1", "name": "Node1", "type": "hypervisor-node", "source": "proxmox", "status": "online", "metadata": {}}],
-        metrics={"a1": {"disk_used_percent": 30.0}},
-    )
-    sensor = LabTetherDiskSensor(coord, "a1")
-    assert sensor.native_value == 30.0
-
-
 def test_metric_sensors_use_percentage_without_device_class():
     """Utilization sensors should expose % units without a semantic device class."""
     coord = _make_coordinator(
@@ -68,6 +38,7 @@ def test_metric_sensors_use_percentage_without_device_class():
     cpu = LabTetherCpuSensor(coord, "a1")
     memory = LabTetherMemorySensor(coord, "a1")
     disk = LabTetherDiskSensor(coord, "a1")
+    assert (cpu.native_value, memory.native_value, disk.native_value) == (10.0, 20.0, 30.0)
     for sensor in (cpu, memory, disk):
         assert sensor._attr_native_unit_of_measurement == "%"
         assert getattr(sensor, "_attr_device_class", None) is None

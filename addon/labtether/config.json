@@ -11,7 +11,6 @@
   "init": false,
   "host_network": false,
   "ingress": false,
-  "ingress_port": 8443,
   "webui": "https://[HOST]:[PORT:3000]/",
   "ports_description": {
     "3000/tcp": "LabTether web console (HTTPS; plain HTTP when tls_mode is disabled)",

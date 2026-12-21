@@ -5,16 +5,7 @@ Mocks the homeassistant package so tests can run without HA installed.
 
 import sys
 from pathlib import Path
-from types import ModuleType
 from unittest.mock import MagicMock
-
-
-def _create_mock_module(name: str) -> ModuleType:
-    """Create a mock module that returns MagicMock for any attribute access."""
-    mod = ModuleType(name)
-    mod.__dict__["__path__"] = []
-    mod.__dict__["__file__"] = f"<mock {name}>"
-    return mod
 
 
 # Mock homeassistant and all its submodules before any imports

@@ -16,7 +16,6 @@ from labtether.const import (
     CONF_IMPORT_SENSORS,
     CONF_IMPORT_SWITCHES,
     CONF_SCAN_INTERVAL,
-    DEFAULT_ENABLE_RUN_ACTION_SERVICE,
     DEFAULT_SCAN_INTERVAL,
     asset_registry_key,
     hub_registry_key,
@@ -90,10 +89,6 @@ def test_select_service_target_rejects_ambiguous_asset_without_entry_id():
 
     selected = integration._select_service_target(hass, "shared", "entry-b")
     assert selected["coordinator"] is coordinator_b
-
-
-def test_run_action_service_is_disabled_by_default():
-    assert DEFAULT_ENABLE_RUN_ACTION_SERVICE is False
 
 
 @pytest.mark.asyncio
@@ -223,7 +218,7 @@ async def test_run_action_service_does_not_expose_disabled_entry(monkeypatch):
             "entry-disabled": {
                 "coordinator": disabled_coordinator,
                 "client": disabled_client,
-                "entry": _run_action_entry(False),
+                "entry": MagicMock(options={}, data={}),
             },
         }
     }

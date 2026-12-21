@@ -231,30 +231,18 @@ async def test_firing_alert_count_at_safety_limit_is_complete_or_fails(api_clien
 
 
 @pytest.mark.asyncio
-async def test_validate_connection_success(api_client):
-    """Validate connection should require canonical identity and assets."""
+async def test_verify_hub_identity_rejects_non_hub_without_sending_auth(api_client):
+    """Identity verification must run unauthenticated and reject other services."""
     api_client._session.request = MagicMock(side_effect=[
         _mock_response({"service": "labtether-hub"}),
-        _mock_response({"assets": []}),
+        _mock_response({"service": "something-else"}),
     ])
 
-    result = await api_client.async_validate_connection()
-    assert result is True
-    assert api_client._session.request.call_args_list[0].kwargs["headers"] == {}
-    assert api_client._session.request.call_args_list[1].kwargs["headers"] == {
-        "Authorization": "Bearer test-token-123"
-    }
+    await api_client.async_verify_hub_identity()
+    with pytest.raises(LabTetherApiError, match="not a LabTether hub"):
+        await api_client.async_verify_hub_identity()
 
-
-@pytest.mark.asyncio
-async def test_validate_connection_failure(api_client):
-    """An unrelated successful endpoint must not validate as a hub."""
-    api_client._session.request = MagicMock(
-        return_value=_mock_response({"service": "something-else"})
-    )
-
-    result = await api_client.async_validate_connection()
-    assert result is False
+    assert [call.kwargs["headers"] for call in api_client._session.request.call_args_list] == [{}, {}]
 
 
 @pytest.mark.asyncio

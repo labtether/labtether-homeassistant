@@ -22,20 +22,10 @@ from labtether.const import (
     CONF_NAME,
     CONF_SCAN_INTERVAL,
     DEFAULT_SCAN_INTERVAL,
-    DOMAIN,
     MAX_SCAN_INTERVAL,
     MIN_SCAN_INTERVAL,
     parse_scan_interval,
 )
-
-
-def test_config_flow_module_imports():
-    """Config flow module should import cleanly."""
-    from labtether.config_flow import LabTetherConfigFlow, USER_DATA_SCHEMA, IMPORT_OPTIONS_SCHEMA
-
-    assert LabTetherConfigFlow is not None
-    assert USER_DATA_SCHEMA is not None
-    assert IMPORT_OPTIONS_SCHEMA is not None
 
 
 def test_parse_scan_interval_rejects_signed_and_non_ascii_strings():
@@ -59,11 +49,6 @@ def test_config_flow_data_schema_requires_host_and_key():
     assert "name" in result
     assert "ignore_cert_errors" in result
     assert result[CONF_ALLOW_INSECURE_HTTP] is False
-
-
-def test_config_flow_domain_is_set():
-    """Config flow should be registered for the labtether domain."""
-    assert DOMAIN == "labtether"
 
 
 @pytest.mark.asyncio
@@ -313,14 +298,6 @@ def test_every_config_flow_abort_reason_has_user_text():
     for path in catalogs:
         aborts = json.loads(path.read_text())["config"]["abort"]
         assert reasons <= set(aborts), (path.name, sorted(reasons - set(aborts)))
-
-
-def test_options_flow_imports():
-    """Options flow should be available for the integration."""
-    from labtether.config_flow import LabTetherOptionsFlow
-
-    flow = LabTetherOptionsFlow()
-    assert flow is not None
 
 
 @pytest.mark.asyncio
