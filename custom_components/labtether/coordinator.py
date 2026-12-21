@@ -90,6 +90,17 @@ def _build_coordinator_class() -> type:
 
         async def _async_update_data(self) -> LabTetherData:
             """Fetch data from LabTether API."""
+            if getattr(self.api, "api_version", "v2") is None and hasattr(
+                self.api, "async_verify_hub_identity"
+            ):
+                try:
+                    await self.api.async_verify_hub_identity()
+                except LabTetherApiError as err:
+                    if "Authentication failed" in str(err):
+                        raise ConfigEntryAuthFailed from err
+                    raise UpdateFailed(
+                        f"Error communicating with LabTether: {err}"
+                    ) from err
             requests = (
                 asyncio.create_task(self.api.async_get_assets()),
                 asyncio.create_task(self.api.async_get_metrics_overview()),

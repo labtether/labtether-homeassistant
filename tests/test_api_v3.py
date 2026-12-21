@@ -1,0 +1,273 @@
+"""Tests for v3 Rust Hub API compatibility in LabTetherApiClient and coordinator."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from aiohttp import ClientSession
+
+sys.path.insert(0, str(Path(__file__).parent.parent / "custom_components"))
+
+from labtether.api import LabTetherApiClient, LabTetherApiError, MAX_ALERT_INSTANCES
+from labtether.const import MAX_ASSETS_PER_RESPONSE
+from labtether.coordinator import LabTetherCoordinator
+
+
+def _mock_response(json_data, status=200, *, content_type="application/json"):
+    encoded = json.dumps(json_data).encode()
+    resp = AsyncMock()
+    resp.status = status
+    resp.content_type = content_type
+    resp.content_length = len(encoded)
+    resp.content = MagicMock()
+    resp.content.read = AsyncMock(side_effect=[encoded, b""])
+    resp.__aenter__ = AsyncMock(return_value=resp)
+    resp.__aexit__ = AsyncMock(return_value=False)
+    return resp
+
+
+def _client(*, api_version: str | None = None) -> LabTetherApiClient:
+    return LabTetherApiClient(
+        host="https://hub.example.test:8443",
+        api_key="test-token-123",
+        session=AsyncMock(spec=ClientSession),
+        api_version=api_version,
+    )
+
+
+def test_invalid_api_version_is_rejected():
+    with pytest.raises(LabTetherApiError, match="Invalid API version"):
+        LabTetherApiClient(
+            host="https://hub.example.test:8443",
+            api_key="test-token-123",
+            session=AsyncMock(spec=ClientSession),
+            api_version="v9",
+        )
+
+
+@pytest.mark.asyncio
+async def test_identity_probe_sets_api_version_for_v3_and_legacy_v2():
+    """Root probe must switch between v3 and legacy v2 endpoints explicitly."""
+    client = _client()
+    assert client.api_version is None
+    client._session.request = MagicMock(
+        side_effect=[
+            _mock_response({"service": "labtether-hub", "api_version": "v3"}),
+            _mock_response({"service": "labtether-hub"}),
+        ]
+    )
+
+    await client.async_verify_hub_identity()
+    assert client.api_version == "v3"
+    assert await client.async_get_console_url() is None
+    assert client.api_version == "v2"
+
+    v3_console_client = _client()
+    v3_console_client._session.request = MagicMock(
+        return_value=_mock_response(
+            {
+                "service": "labtether-hub",
+                "api_version": "v3",
+                "console_url": "https://hub.example.test:8443",
+            }
+        )
+    )
+    assert (
+        await v3_console_client.async_get_console_url()
+        == "https://hub.example.test:8443"
+    )
+    assert v3_console_client.api_version == "v3"
+
+
+@pytest.mark.asyncio
+async def test_v3_get_assets_normalizes_nodes_and_filters_home_assistant():
+    """v3 /api/v2/nodes returns a JSON array of NodeSummary records."""
+    client = _client(api_version="v3")
+    nodes = [
+        {
+            "asset_id": "nas01",
+            "name": "NAS 01",
+            "status": "online",
+            "platform": "linux",
+            "capabilities": ["metrics", "power"],
+            "last_seen_unix": 1700000000,
+        },
+        {
+            "asset_id": "ha-bridge",
+            "name": "HA Bridge",
+            "status": "online",
+            "source": "home-assistant",
+        },
+    ]
+    client._session.request = MagicMock(return_value=_mock_response(nodes))
+
+    assets = await client.async_get_assets()
+
+    assert client._session.request.call_args.args == (
+        "GET",
+        "https://hub.example.test:8443/api/v2/nodes",
+    )
+    assert assets == [
+        {
+            "id": "nas01",
+            "name": "NAS 01",
+            "type": "host",
+            "source": "agent",
+            "status": "online",
+            "metadata": {
+                "platform": "linux",
+                "capabilities": ["metrics", "power"],
+                "last_seen_unix": 1700000000,
+            },
+        }
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"nodes": []},
+        [{"asset_id": "hub", "status": "online"}],
+        [{"asset_id": "dup-1"}, {"asset_id": "dup-1"}],
+        [{"asset_id": "bad-caps", "capabilities": ["ok", 42]}],
+        [{"asset_id": "bad-caps-ctl", "capabilities": ["bad\nval"]}],
+        [{"asset_id": "bad-ts", "last_seen_unix": True}],
+        [{"asset_id": "bad-meta", "metadata": []}],
+        [{"asset_id": f"n-{i}"} for i in range(MAX_ASSETS_PER_RESPONSE + 1)],
+    ],
+)
+async def test_v3_get_assets_rejects_malformed_or_non_list_payloads(payload):
+    """Malformed or object-wrapped v3 node payloads must fail cleanly."""
+    client = _client(api_version="v3")
+    client._session.request = MagicMock(return_value=_mock_response(payload))
+
+    with pytest.raises(LabTetherApiError):
+        await client.async_get_assets()
+
+
+@pytest.mark.asyncio
+async def test_v3_metrics_overview_returns_empty_without_request():
+    """v3 Rust Hub has no /metrics/overview route."""
+    client = _client(api_version="v3")
+    client._session.request = MagicMock()
+
+    assert await client.async_get_metrics_overview() == {}
+    client._session.request.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_v3_firing_alerts_count_and_validation():
+    """v3 /api/v2/alerts returns a list and counts only active=True items."""
+    client = _client(api_version="v3")
+    client._session.request = MagicMock(
+        return_value=_mock_response(
+            [
+                {"asset_id": "nas01", "active": True},
+                {"asset_id": "nas02", "active": False},
+                {"asset_id": "nas03", "active": True},
+            ]
+        )
+    )
+
+    assert await client.async_get_firing_alerts_count() == 2
+    assert client._session.request.call_args.args == (
+        "GET",
+        "https://hub.example.test:8443/api/v2/alerts",
+    )
+
+    for bad_payload in (
+        {"instances": []},
+        [{"asset_id": "nas01", "active": "yes"}],
+        [{"active": True}],
+        ["not-a-dict"],
+        [{"asset_id": f"n-{i}", "active": True} for i in range(MAX_ALERT_INSTANCES + 1)],
+    ):
+        client._session.request = MagicMock(return_value=_mock_response(bad_payload))
+        with pytest.raises(LabTetherApiError):
+            await client.async_get_firing_alerts_count()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("action_id", "params", "expected_body"),
+    [
+        ("vm.shutdown", None, {"action": "shutdown", "force": False}),
+        ("ct.shutdown", None, {"action": "shutdown", "force": False}),
+        ("vm.stop", None, {"action": "shutdown", "force": True}),
+        ("container.stop", None, {"action": "shutdown", "force": True}),
+        ("vm.reboot", {"reason": "patching"}, {"action": "reboot", "force": False, "reason": "patching"}),
+        (
+            "vm.start",
+            {"mac_address": "00:11:22:33:44:55"},
+            {"action": "wake_on_lan", "force": False, "mac_address": "00:11:22:33:44:55"},
+        ),
+        ("container.start", None, {"action": "wake_on_lan", "force": False}),
+    ],
+)
+async def test_v3_run_action_maps_power_verbs_and_encodes_asset_id(
+    action_id, params, expected_body
+):
+    """Power calls must target the URL-encoded v3 power endpoint."""
+    client = _client(api_version="v3")
+    client._session.request = MagicMock(
+        return_value=_mock_response({"status": "accepted"}, status=202)
+    )
+
+    result = await client.async_run_action(
+        asset_id="node/with space",
+        action_type="connector_action",
+        connector_id="proxmox",
+        action_id=action_id,
+        params=params,
+    )
+
+    assert result == {"status": "accepted"}
+    call = client._session.request.call_args
+    assert call.args == (
+        "POST",
+        "https://hub.example.test:8443/api/v2/assets/node%2Fwith%20space/power",
+    )
+    assert call.kwargs["json"] == expected_body
+
+
+@pytest.mark.asyncio
+async def test_v3_run_action_rejects_unsupported_action():
+    client = _client(api_version="v3")
+    client._session.request = MagicMock()
+
+    with pytest.raises(LabTetherApiError, match="Unsupported power action"):
+        await client.async_run_action(asset_id="nas01", action_id="snapshot.delete")
+    client._session.request.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_coordinator_discovers_v3_lazily_when_api_version_is_unknown():
+    """If the Hub was offline at startup, the first poll must detect v3."""
+    client = _client(api_version=None)
+    client._session.request = MagicMock(
+        side_effect=[
+            _mock_response({"service": "labtether-hub", "api_version": "v3"}),
+            _mock_response(
+                [{"asset_id": "nas01", "name": "NAS 01", "status": "online"}]
+            ),
+            _mock_response([{"asset_id": "nas01", "active": True}]),
+        ]
+    )
+    coordinator = LabTetherCoordinator(MagicMock(), client, "entry-1")
+
+    data = await coordinator._async_update_data()
+
+    assert client.api_version == "v3"
+    assert [call.args[1] for call in client._session.request.call_args_list] == [
+        "https://hub.example.test:8443/",
+        "https://hub.example.test:8443/api/v2/nodes",
+        "https://hub.example.test:8443/api/v2/alerts",
+    ]
+    assert data.get_asset("nas01")["name"] == "NAS 01"
+    assert data.metrics == {}
+    assert data.firing_alerts_count == 1
