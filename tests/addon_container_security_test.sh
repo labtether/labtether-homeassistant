@@ -445,6 +445,15 @@ if ! docker exec "${CONTAINER_NAME}" pg_isready -h 127.0.0.1 -p 5432 -U labtethe
   echo "bundled Postgres did not restart with persisted local database state" >&2
   exit 1
 fi
+pg_major="$(docker exec "${CONTAINER_NAME}" sh -c 'tr -d " \r\n" < /data/postgres/PG_VERSION')"
+if [[ "${pg_major}" != "18" ]]; then
+  echo "expected fresh install PostgreSQL major 18, got ${pg_major:-empty}" >&2
+  exit 1
+fi
+if [[ "$(docker exec "${CONTAINER_NAME}" psql --no-psqlrc --no-password -tA -h 127.0.0.1 -U labtether -d labtether -c "SELECT current_setting('server_version_num')::int >= 180000")" != "t" ]]; then
+  echo "bundled Postgres did not report server version >= 18" >&2
+  exit 1
+fi
 external_url_ok="false"
 for _ in $(seq 1 120); do
   if docker exec --interactive --user 10001:10001 "${CONTAINER_NAME}" \

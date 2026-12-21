@@ -41,6 +41,8 @@ fail() {
 
 # shellcheck source=addon/labtether/lib/runtime-state.sh
 source /usr/local/lib/labtether-addon/runtime-state.sh
+# shellcheck source=addon/labtether/lib/postgres.sh
+source /usr/local/lib/labtether-addon/postgres.sh
 
 if [[ "$(id -u)" != "0" ]]; then
   fail "the add-on bootstrap must start as root so it can prepare mounted volumes"
@@ -297,47 +299,6 @@ database_has_no_owner() {
   answer="$(PGCONNECT_TIMEOUT=10 psql "${psql_args[@]}" \
     --command="SELECT NOT EXISTS (SELECT 1 FROM users)" 2>/dev/null)" || return 1
   [[ "${answer}" == "t" ]]
-}
-
-start_local_postgres() {
-  local pgdata="/data/postgres"
-
-  if [[ -L "${pgdata}" ]] || { [[ -e "${pgdata}" ]] && [[ ! -d "${pgdata}" ]]; }; then
-    fail "refusing unsafe postgres data directory ${pgdata}"
-  fi
-  mkdir -p "${pgdata}"
-  chown -RhP postgres:postgres "${pgdata}"
-  chmod 0700 "${pgdata}"
-
-  if [[ -L "${POSTGRES_RUNTIME_DIR}" ]] \
-    || { [[ -e "${POSTGRES_RUNTIME_DIR}" ]] && [[ ! -d "${POSTGRES_RUNTIME_DIR}" ]]; }; then
-    fail "refusing unsafe postgres runtime directory ${POSTGRES_RUNTIME_DIR}"
-  fi
-  mkdir -p "${POSTGRES_RUNTIME_DIR}"
-  chown postgres:postgres "${POSTGRES_RUNTIME_DIR}"
-  chmod 0750 "${POSTGRES_RUNTIME_DIR}"
-
-  if [[ ! -f "${pgdata}/PG_VERSION" ]]; then
-    log "initializing local postgres data directory"
-    su-exec postgres initdb -D "${pgdata}" -U labtether --auth=trust >/dev/null
-    echo "listen_addresses = '127.0.0.1'" >> "${pgdata}/postgresql.conf"
-    echo "port = 5432" >> "${pgdata}/postgresql.conf"
-  fi
-
-  log "starting local postgres"
-  su-exec postgres postgres -D "${pgdata}" -h 127.0.0.1 -p 5432 >/tmp/labtether-addon-postgres.log 2>&1 &
-  PG_PID=$!
-
-  local tries=0
-  until pg_isready -h 127.0.0.1 -p 5432 -U labtether >/dev/null 2>&1; do
-    tries=$((tries + 1))
-    if (( tries > 160 )); then
-      fail "local postgres did not become ready"
-    fi
-    sleep 0.25
-  done
-
-  su-exec postgres createdb -h 127.0.0.1 -p 5432 -U labtether labtether >/dev/null 2>&1 || true
 }
 
 write_generated_summary() {

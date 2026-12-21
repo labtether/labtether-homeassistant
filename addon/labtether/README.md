@@ -10,7 +10,7 @@ This add-on runs the LabTether hub inside Home Assistant.
 - Includes the agent installers from the matching Hub release.
 - Supports either:
   - external Postgres via `database_url`, or
-  - bundled local Postgres initialized in `/data/postgres` when `database_url` is empty.
+  - bundled local PostgreSQL 18 initialized in `/data/postgres` when `database_url` is empty (existing PostgreSQL 16 data directories upgrade automatically in place via `pg_upgrade`; keep `1.2x` database size plus `64 MiB` free on `/data`).
 - Keeps generated credentials under `/data/labtether-addon-root/` and only
   the one-time setup token under `/data/labtether-addon/`.
 

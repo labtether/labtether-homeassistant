@@ -180,6 +180,11 @@ jobs:
           ADDON_TEST_PREBUILT_IMAGE: labtether-ha-addon-security-test:ci
         run: ./tests/addon_container_security_test.sh
 
+      - name: Verify PostgreSQL 16 to 18 in-place upgrade and fail-closed version checks
+        env:
+          ADDON_TEST_PREBUILT_IMAGE: labtether-ha-addon-security-test:ci
+        run: ./tests/addon_postgres_upgrade_test.sh
+
   # Heavy full HA Core container boot; run only on manual dispatch.
   home-assistant-disposable-tls:
     needs: qa-contracts

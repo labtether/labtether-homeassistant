@@ -34,7 +34,10 @@ For the LabTether integration on the same Home Assistant, use the same
 - `labtether_admin_password`: optional owner password. At first start the add-on creates the owner account with the user name `admin` and this password. Leave blank to use the one-time owner setup screen instead.
 - `labtether_setup_token`: optional one-time token for the owner setup screen. When blank, a fresh token is generated if `auto_generate_credentials=true`.
 - `encryption_key`: base64 key that decodes to 32 bytes (optional when `auto_generate_credentials=true`)
-- `database_url`: optional Postgres DSN. Leave blank to use bundled local Postgres in `/data/postgres`.
+- `database_url`: optional Postgres DSN. Leave blank to use bundled local PostgreSQL 18 in `/data/postgres`.
+  Existing PostgreSQL 16 data directories upgrade automatically in place via `pg_upgrade` on first start.
+  Keep free space on `/data` equal to at least `1.2x` the database size plus `64 MiB`, and take a Home Assistant add-on backup before upgrading.
+  The temporary backup at `/data/postgres-pre-18-backup` is removed once PostgreSQL 18 starts and serves the `labtether` database.
 - `tls_mode`: `auto` (default) or `disabled`.
   - `auto`: the Hub creates its own certificate authority and serves HTTPS on
     port 8443.
