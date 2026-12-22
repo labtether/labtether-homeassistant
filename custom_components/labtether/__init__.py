@@ -7,18 +7,19 @@ import logging
 from homeassistant import config_entries as ha_config_entries
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall, callback
-from homeassistant.helpers import config_validation as cv, device_registry as dr, entity_registry as er
+from homeassistant.helpers import (
+    config_validation as cv,
+    device_registry as dr,
+    entity_registry as er,
+    issue_registry as ir,
+)
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 import voluptuous as vol
 
-from .api import (
-    HubCACertificateError,
-    LabTetherApiClient,
-    LabTetherApiError,
-    LabTetherPermissionError,
-)
+from .api import LabTetherApiClient
+from .errors import HubCACertificateError, LabTetherApiError, LabTetherPermissionError
 from .tls import async_load_hub_ca_context
 from .const import (
     DOMAIN,
@@ -43,25 +44,33 @@ from .const import (
     scan_interval_or_default,
     usage_metrics,
     hub_device_name,
+    power_scope,
     CONTROLLABLE_KINDS,
     POWER_ACTION_SOURCES,
     RUN_ACTION_ALLOWLIST,
     hub_registry_key,
     asset_registry_key,
+    ca_issue_id,
 )
 from .coordinator import LabTetherCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
 SERVICE_RUN_ACTION = "run_action"
-SERVICE_RUN_ACTION_SCHEMA = vol.Schema(
-    {
-        vol.Required("asset_id"): cv.string,
-        vol.Required("action"): cv.string,
-        vol.Optional("entry_id"): cv.string,
-        vol.Optional("connector_id"): cv.string,
-        vol.Optional("params"): dict,
-    }
+# The form shows Device and Action. YAML can name the device by its LabTether ID
+# instead, and calls written for older versions can still send the other fields.
+SERVICE_RUN_ACTION_SCHEMA = vol.All(
+    vol.Schema(
+        {
+            vol.Exclusive("device_id", "device"): cv.string,
+            vol.Exclusive("asset_id", "device"): cv.string,
+            vol.Required("action"): cv.string,
+            vol.Optional("entry_id"): cv.string,
+            vol.Optional("connector_id"): cv.string,
+            vol.Optional("params"): dict,
+        }
+    ),
+    cv.has_at_least_one_key("device_id", "asset_id"),
 )
 
 
@@ -84,7 +93,7 @@ def _build_client(hass: HomeAssistant, entry: ConfigEntry, ssl_context=None) -> 
 
 
 def _ensure_hub_device(
-    hass: HomeAssistant, entry: ConfigEntry, configuration_url: str
+    hass: HomeAssistant, entry: ConfigEntry, configuration_url: str | None
 ):
     """Ensure the hub device exists even if hub entities are disabled."""
     device_registry = dr.async_get(hass)
@@ -96,6 +105,25 @@ def _ensure_hub_device(
         model="Hub",
         configuration_url=configuration_url,
     )
+
+
+def _asset_of_device(hass: HomeAssistant, device_id: str) -> tuple[str, str]:
+    """Return the entry ID and LabTether ID of a device picked in Home Assistant."""
+    device = dr.async_get(hass).async_get(device_id)
+    for identifier in device.identifiers if device is not None else ():
+        if identifier[0] != DOMAIN:
+            continue
+        entry_id, separator, asset_id = identifier[1].partition(":asset:")
+        if separator:
+            return entry_id, asset_id
+    raise vol.Invalid(
+        "Pick a VM or container that LabTether added. The hub itself can't run actions."
+    )
+
+
+def _device_label(entry_data, asset_id: str) -> str:
+    asset = entry_data["coordinator"].data.get_asset(asset_id)
+    return str(asset.get("name") or asset_id)
 
 
 def _select_service_target(
@@ -132,7 +160,8 @@ def _select_service_target(
     ]
     if len(matches) > 1:
         raise vol.Invalid(
-            f"More than one LabTether hub has asset_id {asset_id!r}. Set entry_id to choose the hub."
+            f"More than one hub has the device {asset_id}. Choose it under Device "
+            "instead, or set entry_id."
         )
     return matches[0] if matches else None
 
@@ -265,9 +294,11 @@ def _register_run_action_service(hass: HomeAssistant) -> None:
 
     async def handle_run_action(call: ServiceCall) -> None:
         """Handle the run_action service call."""
-        asset_id = call.data["asset_id"]
-        action = call.data["action"].strip()
+        asset_id = call.data.get("asset_id")
         requested_entry_id = call.data.get("entry_id")
+        if asset_id is None:
+            requested_entry_id, asset_id = _asset_of_device(hass, call.data["device_id"])
+        action = call.data["action"].strip()
         requested_connector_id = call.data.get("connector_id")
         params = call.data.get("params")
 
@@ -278,26 +309,24 @@ def _register_run_action_service(hass: HomeAssistant) -> None:
             require_run_action_enabled=True,
         )
         if target is None:
-            entry_context = (
-                f" in entry_id {requested_entry_id!r}"
-                if requested_entry_id is not None
-                else ""
-            )
             raise vol.Invalid(
-                f"No LabTether hub with run_action turned on has asset_id {asset_id!r}"
-                f"{entry_context}. Check the asset_id, or turn run_action on under Configure."
+                f"No hub with actions turned on has the device {asset_id}. Turn on "
+                "Allow actions from automations under Configure, or check the device."
             )
 
         asset = target["coordinator"].data.get_asset(asset_id)
         source = str(asset.get("source", "")).strip().lower()
+        device = _device_label(target, asset_id)
         allowed_actions = RUN_ACTION_ALLOWLIST.get(source, frozenset())
         if action not in allowed_actions:
-            allowed = ", ".join(sorted(allowed_actions)) or "none"
+            if not allowed_actions:
+                raise vol.Invalid(f"Home Assistant can't run actions on {device}.")
+            allowed = ", ".join(sorted(allowed_actions))
             raise vol.Invalid(
-                f"Home Assistant can't run {action!r} on this device. Allowed actions: {allowed}."
+                f"Home Assistant can't run {action} on {device}. Allowed actions: {allowed}."
             )
         if requested_connector_id is not None and requested_connector_id.strip().lower() != source:
-            raise vol.Invalid(f"connector_id must be {source!r} for this device, or left out.")
+            raise vol.Invalid(f"connector_id must be {source} for {device}, or left out.")
         if params:
             raise vol.Invalid("run_action does not take params. Remove them from the call.")
 
@@ -312,10 +341,12 @@ def _register_run_action_service(hass: HomeAssistant) -> None:
             )
         except LabTetherPermissionError as err:
             raise HomeAssistantError(
-                "The LabTether API key can't run actions. Use a key with the actions:exec scope."
+                "The LabTether API key can't run actions. Use a key with the "
+                f"{power_scope(client.api_version)} scope."
             ) from err
         except LabTetherApiError as err:
-            raise HomeAssistantError(f"LabTether could not run {action}: {err}") from err
+            raise HomeAssistantError(f"Could not run {action} on {device}: {err}") from err
+
     async_register_admin_service(
         hass,
         DOMAIN,
@@ -349,15 +380,28 @@ def _needs_update_listener() -> bool:
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up LabTether from a config entry."""
+    ca_certificate = entry.data.get(CONF_CA_CERTIFICATE, "")
     try:
-        ssl_context = await async_load_hub_ca_context(
-            hass, entry.data.get(CONF_CA_CERTIFICATE, "")
-        )
+        ssl_context = await async_load_hub_ca_context(hass, ca_certificate)
     except HubCACertificateError as err:
-        raise ConfigEntryNotReady("LabTether CA certificate is unavailable") from err
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            ca_issue_id(entry.entry_id),
+            data={"entry_id": entry.entry_id},
+            is_fixable=True,
+            severity=ir.IssueSeverity.ERROR,
+            translation_key="ca_certificate_unreadable",
+            translation_placeholders={"path": ca_certificate, "name": entry.title},
+        )
+        raise ConfigEntryNotReady(
+            f"Can't read the CA certificate at {ca_certificate}"
+        ) from err
+    ir.async_delete_issue(hass, DOMAIN, ca_issue_id(entry.entry_id))
     client = _build_client(hass, entry, ssl_context)
-    # The device page's Visit link opens the console; the API origin shows JSON.
-    configuration_url = await client.async_get_console_url() or client.host
+    # The device page's Visit link opens the console. The API origin shows only
+    # JSON, so a Hub that names no console gets no link.
+    configuration_url = await client.async_get_console_url()
     hub_device = _ensure_hub_device(hass, entry, configuration_url)
     coordinator = LabTetherCoordinator(
         hass,
@@ -408,6 +452,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass.data[DOMAIN].pop(entry.entry_id, None)
         _sync_run_action_service(hass)
     return unload_ok
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Drop the repair of a hub that is no longer set up."""
+    ir.async_delete_issue(hass, DOMAIN, ca_issue_id(entry.entry_id))
 
 
 async def async_remove_config_entry_device(

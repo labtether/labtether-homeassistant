@@ -67,21 +67,20 @@ class LiveHAQA(LiveHAClient):
             "host": self.fake_internal_url,
             "api_key": "wrong-token",
             "name": "LTQA LabTether",
-            "ignore_cert_errors": False,
-            "allow_insecure_http": False,
+            "certificate": {"ignore_cert_errors": False, "allow_insecure_http": False},
         }
         _, tls_rejected = await self.request(
             "POST", flow_path, json_body=tls_rejected_input
         )
-        if tls_rejected.get("errors", {}).get("base") != "tls_error":
+        if tls_rejected.get("errors") != {"certificate": "tls_error"}:
             raise AssertionError(
                 f"self-signed TLS was not rejected clearly: {tls_rejected}"
             )
 
         bad_input = dict(tls_rejected_input)
-        bad_input["ignore_cert_errors"] = True
+        bad_input["certificate"] = {"ignore_cert_errors": True, "allow_insecure_http": False}
         _, rejected = await self.request("POST", flow_path, json_body=bad_input)
-        if rejected.get("errors", {}).get("base") != "invalid_auth":
+        if rejected.get("errors") != {"api_key": "invalid_auth"}:
             raise AssertionError(f"bad credentials were not rejected: {rejected}")
 
         good_input = dict(bad_input)
@@ -90,10 +89,11 @@ class LiveHAQA(LiveHAClient):
         if options.get("step_id") != "import_options":
             raise AssertionError(f"unexpected import-options flow: {options}")
         placeholders = options.get("description_placeholders", {})
-        if placeholders.get("asset_count") != "2" or placeholders.get("alerts_count") != "2":
+        summary = placeholders.get("summary", "")
+        if "- Devices: 2\n" not in summary or "- Active alerts: 2\n" not in summary:
             raise AssertionError(f"setup preview did not reflect fake hub inventory: {placeholders}")
 
-        _, review = await self.request(
+        _, created = await self.request(
             "POST",
             flow_path,
             json_body={
@@ -104,9 +104,6 @@ class LiveHAQA(LiveHAClient):
                 "scan_interval_seconds": 5,
             },
         )
-        if review.get("step_id") != "review":
-            raise AssertionError(f"unexpected review flow: {review}")
-        _, created = await self.request("POST", flow_path, json_body={})
         if created.get("type") != "create_entry":
             raise AssertionError(f"config flow did not create entry: {created}")
         self.entry_id = created["result"]["entry_id"]
@@ -274,6 +271,17 @@ class LiveHAQA(LiveHAClient):
                 "action": "vm.start",
             },
         )
+        vm_entity = (await self.surface_snapshot())["LTQA Proxmox VM Power"]["entity_id"]
+        vm_device = next(
+            entry["device_id"]
+            for entry in await self.entity_registry_entries()
+            if entry["entity_id"] == vm_entity
+        )
+        await self.request(
+            "POST",
+            "/api/services/labtether/run_action",
+            json_body={"device_id": vm_device, "action": "vm.stop"},
+        )
         status, _ = await self.request(
             "POST",
             "/api/services/labtether/run_action",
@@ -306,11 +314,12 @@ class LiveHAQA(LiveHAClient):
                 absolute=True,
             )
             actions = payload.get("actions", [])
-            return actions if len(actions) >= 3 else False
+            return actions if len(actions) >= 4 else False
 
-        actions = await self.wait_for("three bounded action requests", actions_ready)
+        actions = await self.wait_for("four bounded action requests", actions_ready)
         expected = {
             ("ltqa-pve-vm-100", "proxmox", "vm.start"),
+            ("ltqa-pve-vm-100", "proxmox", "vm.stop"),
             ("ltqa-pve-vm-100", "proxmox", "vm.shutdown"),
             ("ltqa-docker-container", "docker", "container.start"),
         }
@@ -335,7 +344,6 @@ class LiveHAQA(LiveHAClient):
             "POST",
             f"/api/config/config_entries/options/flow/{flow['flow_id']}",
             json_body={
-                "ignore_cert_errors": True,
                 "import_status_entities": True,
                 "import_telemetry_sensors": sensors,
                 "import_power_switches": True,
@@ -396,11 +404,10 @@ class LiveHAQA(LiveHAClient):
             "POST",
             f"/api/config/config_entries/flow/{flow['flow_id']}",
             json_body={
+                # No API key: the saved one stays.
                 "host": self.fake_internal_url,
-                "api_key": "qa-token",
                 "name": "LTQA LabTether Reconfigured",
-                "ignore_cert_errors": True,
-                "allow_insecure_http": False,
+                "certificate": {"ignore_cert_errors": True, "allow_insecure_http": False},
             },
         )
         if result.get("type") != "abort" or result.get("reason") != "reconfigure_successful":

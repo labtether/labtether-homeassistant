@@ -17,6 +17,7 @@ _HA_MODULES = [
     "homeassistant.config_entries",
     "homeassistant.core",
     "homeassistant.const",
+    "homeassistant.data_entry_flow",
     "homeassistant.exceptions",
     "homeassistant.helpers",
     "homeassistant.helpers.aiohttp_client",
@@ -24,12 +25,16 @@ _HA_MODULES = [
     "homeassistant.helpers.device_registry",
     "homeassistant.helpers.entity_registry",
     "homeassistant.helpers.entity_platform",
+    "homeassistant.helpers.issue_registry",
+    "homeassistant.helpers.selector",
     "homeassistant.helpers.service",
     "homeassistant.helpers.update_coordinator",
     "homeassistant.components",
     "homeassistant.components.binary_sensor",
+    "homeassistant.components.repairs",
     "homeassistant.components.sensor",
     "homeassistant.components.switch",
+    "homeassistant.loader",
 ]
 
 for mod_name in _HA_MODULES:
@@ -54,6 +59,7 @@ _ha_helpers.config_validation = sys.modules["homeassistant.helpers.config_valida
 _ha_helpers.device_registry = sys.modules["homeassistant.helpers.device_registry"]
 _ha_helpers.entity_registry = sys.modules["homeassistant.helpers.entity_registry"]
 _ha_helpers.entity_platform = sys.modules["homeassistant.helpers.entity_platform"]
+_ha_helpers.issue_registry = sys.modules["homeassistant.helpers.issue_registry"]
 _ha_helpers.service = sys.modules["homeassistant.helpers.service"]
 _ha_helpers.update_coordinator = sys.modules["homeassistant.helpers.update_coordinator"]
 _ha_components = sys.modules["homeassistant.components"]
@@ -222,6 +228,36 @@ ha_cv.string = str
 
 ha_aiohttp_client = sys.modules["homeassistant.helpers.aiohttp_client"]
 ha_aiohttp_client.async_get_clientsession = lambda hass: MagicMock()
+
+
+
+class _Section:
+    """A group of form fields; Home Assistant sends its values nested."""
+
+    def __init__(self, schema, options=None):
+        self.schema = schema
+        self.options = options or {}
+
+    def __call__(self, value):
+        return self.schema(value)
+
+
+sys.modules["homeassistant.data_entry_flow"].section = _Section
+
+
+class _TextSelector:
+    def __init__(self, config=None):
+        self.config = config or {}
+
+    def __call__(self, value):
+        return str(value)
+
+
+ha_selector = sys.modules["homeassistant.helpers.selector"]
+ha_selector.TextSelector = _TextSelector
+ha_selector.TextSelectorConfig = dict
+ha_selector.TextSelectorType = MagicMock(PASSWORD="password")
+sys.modules["homeassistant.components.repairs"].RepairsFlow = _ConfigFlow
 
 ha_core = sys.modules["homeassistant.core"]
 ha_core.callback = lambda func: func

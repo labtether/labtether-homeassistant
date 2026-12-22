@@ -23,6 +23,7 @@ const UPSTREAM_PORT = 3001;
 const MAX_CONNECTIONS = 512;
 const CERT_RELOAD_MS = 60_000;
 const SHUTDOWN_TIMEOUT_MS = 5_000;
+const CONSOLE_START_SECONDS = 180;
 const HOP_BY_HOP_HEADERS = [
   "connection",
   "keep-alive",
@@ -128,6 +129,38 @@ function sendStatus(res, statusCode, message) {
   res.end(message);
 }
 
+let consoleAnswered = false;
+
+// Open Web UI is often clicked before the console is up. The page reloads by
+// itself until the console answers, and says so when a start takes too long.
+function sendNoConsole(req, res) {
+  if (req.method !== "GET" || !String(req.headers.accept ?? "").includes("text/html")) {
+    sendStatus(res, 502, "Bad Gateway");
+    return;
+  }
+  const starting = !consoleAnswered && process.uptime() < CONSOLE_START_SECONDS;
+  const title = starting ? "LabTether is starting" : "No answer from the LabTether console";
+  const note = starting ? "" : "<p>The add-on log in Home Assistant has the details.</p>";
+  res.writeHead(503, {
+    "content-type": "text/html; charset=utf-8",
+    "cache-control": "no-store",
+    "retry-after": "3",
+    connection: "close",
+  });
+  res.end(`<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<meta http-equiv="refresh" content="3">
+<title>${title}</title>
+<style>body { font: 16px/1.5 system-ui, sans-serif; margin: 20vh auto 0; max-width: 32rem; padding: 0 24px; } h1 { font-size: 24px; }</style>
+<h1>${title}</h1>
+${note}
+</html>
+`);
+}
+
 function endRawSocket(socket, statusLine) {
   if (!socket.destroyed) socket.end(`HTTP/1.1 ${statusLine}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
 }
@@ -138,6 +171,7 @@ function handleRequest(req, res) {
     return;
   }
   const upstream = request(upstreamOptions(req, false), (upstreamRes) => {
+    consoleAnswered = true;
     const blocked = blockedHeaders(upstreamRes.headers);
     const headers = {};
     for (const [name, value] of Object.entries(upstreamRes.headers)) {
@@ -149,7 +183,7 @@ function handleRequest(req, res) {
   });
   upstream.on("error", () => {
     if (res.headersSent) res.destroy();
-    else sendStatus(res, 502, "Bad Gateway");
+    else sendNoConsole(req, res);
   });
   res.on("close", () => {
     if (!res.writableFinished) upstream.destroy();

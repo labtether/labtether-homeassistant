@@ -3,22 +3,13 @@
 from __future__ import annotations
 
 import logging
-from urllib.parse import urlparse, urlunparse
 
 import voluptuous as vol
 
 from homeassistant import config_entries
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .api import (
-    HubCACertificateError,
-    LabTetherApiClient,
-    LabTetherApiError,
-    LabTetherHubError,
-    LabTetherPermissionError,
-    hub_origin_is_valid,
-)
-from .tls import async_load_hub_ca_context
+from .api import LabTetherApiClient
 from .const import (
     DOMAIN,
     CONF_HOST,
@@ -38,61 +29,35 @@ from .const import (
     DEFAULT_ALLOW_INSECURE_HTTP,
     DEFAULT_ENABLE_RUN_ACTION_SERVICE,
     DEFAULT_SCAN_INTERVAL,
-    MAX_SCAN_INTERVAL,
-    MIN_SCAN_INTERVAL,
+    entry_pref,
     parse_scan_interval,
-    scan_interval_or_default,
 )
+from .errors import (
+    HubCACertificateError,
+    LabTetherApiError,
+    LabTetherAuthError,
+    LabTetherNoAnswerError,
+    LabTetherNotHubError,
+    LabTetherPermissionError,
+    LabTetherTLSError,
+    LabTetherTimeoutError,
+)
+from .flow_forms import (
+    API_KEY_SELECTOR,
+    KEY_ERRORS,
+    SECTION_CERTIFICATE,
+    connection_schema,
+    flatten_connection,
+    host_label,
+    import_schema,
+    normalize_host,
+    place_error,
+    preview_summary,
+)
+from .tls import async_load_hub_ca_context
+from .validation import hub_origin_is_valid
 
 _LOGGER = logging.getLogger(__name__)
-
-
-def _connection_schema(defaults: dict | None = None) -> vol.Schema:
-    defaults = defaults or {}
-    return vol.Schema(
-        {
-            vol.Required(CONF_HOST, default=defaults.get(CONF_HOST, "")): str,
-            vol.Required(CONF_API_KEY, default=defaults.get(CONF_API_KEY, "")): str,
-            vol.Optional(CONF_CA_CERTIFICATE, default=defaults.get(CONF_CA_CERTIFICATE, "")): str,
-            vol.Optional(CONF_NAME, default=defaults.get(CONF_NAME, "")): str,
-            vol.Optional(CONF_IGNORE_CERT_ERRORS, default=bool(defaults.get(CONF_IGNORE_CERT_ERRORS, False))): bool,
-            vol.Optional(
-                CONF_ALLOW_INSECURE_HTTP,
-                default=bool(defaults.get(CONF_ALLOW_INSECURE_HTTP, DEFAULT_ALLOW_INSECURE_HTTP)),
-            ): bool,
-        }
-    )
-
-
-def _connection_retry_defaults(user_input: dict | None = None) -> dict:
-    """Preserve non-secret form values while requiring the key again."""
-    user_input = user_input or {}
-    return {
-        CONF_HOST: user_input.get(CONF_HOST, ""),
-        CONF_API_KEY: "",
-        CONF_CA_CERTIFICATE: user_input.get(CONF_CA_CERTIFICATE, ""),
-        CONF_NAME: user_input.get(CONF_NAME, ""),
-        CONF_IGNORE_CERT_ERRORS: bool(
-            user_input.get(CONF_IGNORE_CERT_ERRORS, False)
-        ),
-        CONF_ALLOW_INSECURE_HTTP: bool(
-            user_input.get(CONF_ALLOW_INSECURE_HTTP, DEFAULT_ALLOW_INSECURE_HTTP)
-        ),
-    }
-
-
-USER_DATA_SCHEMA = _connection_schema()
-
-
-IMPORT_OPTIONS_SCHEMA = vol.Schema(
-    {
-        vol.Optional(CONF_IMPORT_BINARY_SENSORS, default=DEFAULT_IMPORT_BINARY_SENSORS): bool,
-        vol.Optional(CONF_IMPORT_SENSORS, default=DEFAULT_IMPORT_SENSORS): bool,
-        vol.Optional(CONF_IMPORT_SWITCHES, default=DEFAULT_IMPORT_SWITCHES): bool,
-        vol.Optional(CONF_ENABLE_RUN_ACTION_SERVICE, default=DEFAULT_ENABLE_RUN_ACTION_SERVICE): bool,
-        vol.Optional(CONF_SCAN_INTERVAL, default=DEFAULT_SCAN_INTERVAL): vol.All(vol.Coerce(int), vol.Range(min=MIN_SCAN_INTERVAL, max=MAX_SCAN_INTERVAL)),
-    }
-)
 
 
 class LabTetherConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -102,37 +67,8 @@ class LabTetherConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     def __init__(self) -> None:
         self._pending_data: dict | None = None
-        self._pending_options: dict | None = None
         self._preview: dict | None = None
-
-    @staticmethod
-    def _normalize_host(host: str) -> str:
-        trimmed = host.strip().rstrip("/")
-        parsed = urlparse(trimmed)
-        if (
-            parsed.scheme
-            and parsed.hostname
-            and parsed.username is None
-            and parsed.password is None
-        ):
-            hostname = parsed.hostname.lower()
-            if ":" in hostname:
-                hostname = f"[{hostname}]"
-            try:
-                port = parsed.port
-            except ValueError:
-                return trimmed
-            netloc = hostname if port is None else f"{hostname}:{port}"
-            normalized = parsed._replace(
-                scheme=parsed.scheme.lower(),
-                netloc=netloc,
-                path="",
-                params="",
-                query="",
-                fragment="",
-            )
-            return urlunparse(normalized).rstrip("/")
-        return trimmed
+        self._hub_error = ""
 
     @staticmethod
     def _host_is_valid(host: str, *, allow_insecure_http: bool = False) -> bool:
@@ -149,35 +85,9 @@ class LabTetherConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             return f"LabTether ({preview['host_label']})"
         return "LabTether"
 
-    def _build_preview_placeholders(self) -> dict[str, str]:
-        preview = self._preview or {}
-        return {
-            "host_label": str(preview.get("host_label", "unknown")),
-            "asset_count": str(preview.get("asset_count", 0)),
-            "telemetry_asset_count": str(preview.get("telemetry_asset_count", 0)),
-            "switchable_asset_count": str(preview.get("switchable_asset_count", 0)),
-            "alerts_count": str(preview.get("alerts_count", 0)),
-            "sources_label": str(preview.get("sources_label", "none")),
-        }
-
-    def _build_review_placeholders(self) -> dict[str, str]:
-        pending_data = self._pending_data or {}
-        pending_options = self._pending_options or {}
-        preview = self._preview or {}
-        return {
-            "title": self._default_title(pending_data, preview),
-            "host": str(pending_data.get(CONF_HOST, "")),
-            "ca_certificate": str(pending_data.get(CONF_CA_CERTIFICATE, "")) or "System trust store",
-            "ignore_cert_errors": "Enabled" if pending_data.get(CONF_IGNORE_CERT_ERRORS) else "Disabled",
-            "allow_insecure_http": "Enabled" if pending_data.get(CONF_ALLOW_INSECURE_HTTP) else "Disabled",
-            "import_status_entities": "Yes" if pending_options.get(CONF_IMPORT_BINARY_SENSORS, DEFAULT_IMPORT_BINARY_SENSORS) else "No",
-            "import_telemetry_sensors": "Yes" if pending_options.get(CONF_IMPORT_SENSORS, DEFAULT_IMPORT_SENSORS) else "No",
-            "import_power_switches": "Yes" if pending_options.get(CONF_IMPORT_SWITCHES, DEFAULT_IMPORT_SWITCHES) else "No",
-            "enable_run_action_service": "Yes" if pending_options.get(CONF_ENABLE_RUN_ACTION_SERVICE, DEFAULT_ENABLE_RUN_ACTION_SERVICE) else "No",
-            "scan_interval": str(pending_options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)),
-            "asset_count": str(preview.get("asset_count", 0)),
-            "alerts_count": str(preview.get("alerts_count", 0)),
-        }
+    def _error_placeholders(self, host: str) -> dict[str, str]:
+        """Fill in the address and the Hub's own words in error texts."""
+        return {"host": host_label(host), "error": self._hub_error}
 
     @staticmethod
     def _options_with_tls_pref(entry, ignore_cert_errors: bool) -> dict:
@@ -189,30 +99,34 @@ class LabTetherConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return self._async_current_entries()
 
     def _entry_for_host(self, host: str, ignore_entry_id: str | None = None):
-        normalized_host = self._normalize_host(host)
+        normalized_host = normalize_host(host)
         for entry in self._current_entries():
             if ignore_entry_id is not None and getattr(entry, "entry_id", None) == ignore_entry_id:
                 continue
-            if self._normalize_host(entry.data.get(CONF_HOST, "")) == normalized_host:
+            if normalize_host(entry.data.get(CONF_HOST, "")) == normalized_host:
                 return entry
         return None
 
     @staticmethod
     def _classify_api_error(err: LabTetherApiError) -> str:
-        if isinstance(err, LabTetherPermissionError):
-            return "missing_scope"
-        if isinstance(err, LabTetherHubError):
-            # The Hub's own words never mean a key or TLS problem here.
-            return "cannot_connect"
-        message = str(err).lower()
-        if "authentication failed" in message:
-            return "invalid_auth"
-        if "ssl" in message or "certificate" in message:
-            return "tls_error"
-        return "cannot_connect"
+        for error_type, error in (
+            (LabTetherAuthError, "invalid_auth"),
+            (LabTetherPermissionError, "missing_scope"),
+            (LabTetherTimeoutError, "timeout"),
+            (LabTetherNoAnswerError, "cannot_connect"),
+            (LabTetherTLSError, "tls_error"),
+            (LabTetherNotHubError, "not_labtether"),
+        ):
+            if isinstance(err, error_type):
+                return error
+        return "hub_error"
 
     async def _async_preview_connection(self, user_input: dict) -> tuple[dict | None, str | None]:
-        candidate_host = user_input[CONF_HOST].strip()
+        """Test flat connection values; return what to save, or an error."""
+        self._hub_error = ""
+        candidate_host = user_input.get(CONF_HOST, "").strip()
+        if candidate_host and "://" not in candidate_host:
+            candidate_host = f"https://{candidate_host}"
         allow_insecure_http = bool(
             user_input.get(CONF_ALLOW_INSECURE_HTTP, DEFAULT_ALLOW_INSECURE_HTTP)
         )
@@ -221,7 +135,7 @@ class LabTetherConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             allow_insecure_http=allow_insecure_http,
         ):
             return None, "invalid_url"
-        normalized_host = self._normalize_host(candidate_host)
+        normalized_host = normalize_host(candidate_host)
         ca_certificate = str(user_input.get(CONF_CA_CERTIFICATE, "")).strip()
         ignore_cert_errors = bool(user_input.get(CONF_IGNORE_CERT_ERRORS, False))
         if ca_certificate and (ignore_cert_errors or normalized_host.startswith("http://")):
@@ -243,7 +157,7 @@ class LabTetherConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 CONF_HOST: normalized_host,
                 CONF_API_KEY: user_input[CONF_API_KEY],
                 CONF_CA_CERTIFICATE: ca_certificate,
-                CONF_NAME: user_input.get(CONF_NAME, "").strip(),
+                CONF_NAME: str(user_input.get(CONF_NAME) or "").strip(),
                 CONF_IGNORE_CERT_ERRORS: ignore_cert_errors,
                 CONF_ALLOW_INSECURE_HTTP: allow_insecure_http,
             }
@@ -251,37 +165,48 @@ class LabTetherConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         except HubCACertificateError:
             return None, "invalid_ca_certificate"
         except LabTetherApiError as err:
+            self._hub_error = str(err).rstrip(".")
             return None, self._classify_api_error(err)
         except Exception:  # noqa: BLE001
             _LOGGER.exception("Unexpected exception")
             return None, "unknown"
 
-    async def async_step_user(self, user_input=None):
-        """Handle the connection step."""
-        errors = {}
-        form_defaults = {}
-
-        if user_input is not None:
-            preview_result, error = await self._async_preview_connection(user_input)
-            if error:
-                errors["base"] = error
-                form_defaults = _connection_retry_defaults(user_input)
-            else:
-                data = preview_result["data"]
-                if self._entry_for_host(data[CONF_HOST]) is not None:
-                    return self.async_abort(reason="already_configured")
-                self._pending_data = data
-                self._preview = preview_result["preview"]
-                return await self.async_step_import_options()
-
+    def _show_connection_form(self, step_id: str, values: dict, error: str | None = None):
+        """Show the connection form with the values typed so far."""
+        reconfigure = step_id == "reconfigure"
+        if error in KEY_ERRORS:
+            values = {**values, CONF_API_KEY: ""}
+        schema = connection_schema(values, key_optional=reconfigure)
+        errors = place_error(error, schema) if error else {}
+        if SECTION_CERTIFICATE in errors:
+            schema = connection_schema(
+                values, key_optional=reconfigure, open_certificate=True
+            )
         return self.async_show_form(
-            step_id="user",
-            data_schema=_connection_schema(form_defaults),
+            step_id=step_id,
+            data_schema=schema,
             errors=errors,
+            description_placeholders=self._error_placeholders(values.get(CONF_HOST, "")),
         )
 
+    async def async_step_user(self, user_input=None):
+        """Handle the connection step."""
+        if user_input is None:
+            return self._show_connection_form("user", {})
+
+        values = flatten_connection(user_input)
+        preview_result, error = await self._async_preview_connection(values)
+        if error:
+            return self._show_connection_form("user", values, error)
+        data = preview_result["data"]
+        if self._entry_for_host(data[CONF_HOST]) is not None:
+            return self.async_abort(reason="already_configured")
+        self._pending_data = data
+        self._preview = preview_result["preview"]
+        return await self.async_step_import_options()
+
     async def async_step_import_options(self, user_input=None):
-        """Choose which Home Assistant surfaces to create."""
+        """Choose what to import, then create the entry."""
         errors = {}
         if self._pending_data is None or self._preview is None:
             return await self.async_step_user()
@@ -291,91 +216,75 @@ class LabTetherConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             if scan_interval is None:
                 errors[CONF_SCAN_INTERVAL] = "invalid_scan_interval"
             else:
-                self._pending_options = {
-                    CONF_IMPORT_BINARY_SENSORS: bool(user_input.get(CONF_IMPORT_BINARY_SENSORS, DEFAULT_IMPORT_BINARY_SENSORS)),
-                    CONF_IMPORT_SENSORS: bool(user_input.get(CONF_IMPORT_SENSORS, DEFAULT_IMPORT_SENSORS)),
-                    CONF_IMPORT_SWITCHES: bool(user_input.get(CONF_IMPORT_SWITCHES, DEFAULT_IMPORT_SWITCHES)),
-                    CONF_ENABLE_RUN_ACTION_SERVICE: bool(user_input.get(CONF_ENABLE_RUN_ACTION_SERVICE, DEFAULT_ENABLE_RUN_ACTION_SERVICE)),
-                    CONF_SCAN_INTERVAL: scan_interval,
-                }
-                return await self.async_step_review()
+                return self.async_create_entry(
+                    title=self._default_title(self._pending_data, self._preview),
+                    data=self._pending_data,
+                    options={
+                        CONF_IMPORT_BINARY_SENSORS: bool(user_input.get(CONF_IMPORT_BINARY_SENSORS, DEFAULT_IMPORT_BINARY_SENSORS)),
+                        CONF_IMPORT_SENSORS: bool(user_input.get(CONF_IMPORT_SENSORS, DEFAULT_IMPORT_SENSORS)),
+                        CONF_IMPORT_SWITCHES: bool(user_input.get(CONF_IMPORT_SWITCHES, DEFAULT_IMPORT_SWITCHES)),
+                        CONF_ENABLE_RUN_ACTION_SERVICE: bool(user_input.get(CONF_ENABLE_RUN_ACTION_SERVICE, DEFAULT_ENABLE_RUN_ACTION_SERVICE)),
+                        CONF_SCAN_INTERVAL: scan_interval,
+                        CONF_IGNORE_CERT_ERRORS: bool(
+                            self._pending_data.get(CONF_IGNORE_CERT_ERRORS, False)
+                        ),
+                    },
+                )
 
         return self.async_show_form(
             step_id="import_options",
-            data_schema=IMPORT_OPTIONS_SCHEMA,
+            data_schema=import_schema(),
             errors=errors,
-            description_placeholders=self._build_preview_placeholders(),
-        )
-
-    async def async_step_review(self, user_input=None):
-        """Review the final setup choices."""
-        if self._pending_data is None or self._pending_options is None:
-            return await self.async_step_user()
-
-        if user_input is not None:
-            options = dict(self._pending_options)
-            options[CONF_IGNORE_CERT_ERRORS] = bool(
-                self._pending_data.get(CONF_IGNORE_CERT_ERRORS, False)
-            )
-            return self.async_create_entry(
-                title=self._default_title(self._pending_data, self._preview),
-                data=self._pending_data,
-                options=options,
-            )
-
-        return self.async_show_form(
-            step_id="review",
-            data_schema=vol.Schema({}),
-            description_placeholders=self._build_review_placeholders(),
+            description_placeholders={
+                "host_label": str(self._preview.get("host_label", "")),
+                "summary": preview_summary(self._preview),
+            },
         )
 
     async def async_step_reconfigure(self, user_input=None):
         """Allow updating connection details for an existing entry."""
-        errors = {}
         try:
             entry = self._get_reconfigure_entry()
         except Exception:  # noqa: BLE001
             return self.async_abort(reason="unknown")
 
-        if user_input is not None:
-            preview_result, error = await self._async_preview_connection(user_input)
-            if error:
-                errors["base"] = error
-            else:
-                data = preview_result["data"]
-                if self._entry_for_host(data[CONF_HOST], ignore_entry_id=entry.entry_id) is not None:
-                    return self.async_abort(reason="already_configured")
-                return self.async_update_reload_and_abort(
-                    entry,
-                    title=self._default_title(data, preview_result["preview"]),
-                    data=data,
-                    options=self._options_with_tls_pref(
-                        entry, data[CONF_IGNORE_CERT_ERRORS]
+        if user_input is None:
+            return self._show_connection_form(
+                "reconfigure",
+                {
+                    CONF_HOST: entry.data.get(CONF_HOST, ""),
+                    CONF_CA_CERTIFICATE: entry.data.get(CONF_CA_CERTIFICATE, ""),
+                    CONF_NAME: entry.data.get(CONF_NAME, ""),
+                    CONF_IGNORE_CERT_ERRORS: entry_pref(entry, CONF_IGNORE_CERT_ERRORS, False),
+                    CONF_ALLOW_INSECURE_HTTP: entry.data.get(
+                        CONF_ALLOW_INSECURE_HTTP, DEFAULT_ALLOW_INSECURE_HTTP
                     ),
-                    reason="reconfigure_successful",
-                )
+                },
+            )
 
-        defaults = {
-            CONF_HOST: entry.data.get(CONF_HOST, ""),
-            CONF_API_KEY: "",
-            CONF_CA_CERTIFICATE: entry.data.get(CONF_CA_CERTIFICATE, ""),
-            CONF_NAME: entry.data.get(CONF_NAME, ""),
-            CONF_IGNORE_CERT_ERRORS: bool(
-                entry.options.get(
-                    CONF_IGNORE_CERT_ERRORS,
-                    entry.data.get(CONF_IGNORE_CERT_ERRORS, False),
-                )
-            ),
-            CONF_ALLOW_INSECURE_HTTP: bool(
-                entry.data.get(CONF_ALLOW_INSECURE_HTTP, DEFAULT_ALLOW_INSECURE_HTTP)
-            ),
-        }
-        if user_input is not None and errors:
-            defaults = _connection_retry_defaults(user_input)
-        return self.async_show_form(
-            step_id="reconfigure",
-            data_schema=_connection_schema(defaults),
-            errors=errors,
+        values = flatten_connection(user_input)
+        # Never fill the saved key in the form: an empty field keeps it.
+        api_key = values.get(CONF_API_KEY) or entry.data.get(CONF_API_KEY, "")
+        preview_result, error = await self._async_preview_connection(
+            {**values, CONF_API_KEY: api_key}
+        )
+        if error:
+            return self._show_connection_form("reconfigure", values, error)
+        data = preview_result["data"]
+        if self._entry_for_host(data[CONF_HOST], ignore_entry_id=entry.entry_id) is not None:
+            return self.async_abort(reason="already_configured")
+        update = {}
+        # A title typed in Home Assistant stays; the one setup made follows along.
+        if entry.title == self._default_title(
+            entry.data, {"host_label": host_label(entry.data.get(CONF_HOST, ""))}
+        ):
+            update["title"] = self._default_title(data, preview_result["preview"])
+        return self.async_update_reload_and_abort(
+            entry,
+            data=data,
+            options=self._options_with_tls_pref(entry, data[CONF_IGNORE_CERT_ERRORS]),
+            reason="reconfigure_successful",
+            **update,
         )
 
     async def async_step_reauth(self, _entry_data):
@@ -387,58 +296,45 @@ class LabTetherConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return await self.async_step_reauth_confirm()
 
     async def async_step_reauth_confirm(self, user_input=None):
-        """Confirm new credentials for a broken connection."""
+        """Ask for a new API key; every other setting stays."""
         errors = {}
+        api_key = ""
         try:
             entry = self._get_reauth_entry()
         except Exception:  # noqa: BLE001
             return self.async_abort(reason="unknown")
 
+        host = str(entry.data.get(CONF_HOST, ""))
         if user_input is not None:
-            reauth_data = {
-                CONF_HOST: entry.data.get(CONF_HOST, ""),
-                CONF_API_KEY: user_input[CONF_API_KEY],
-                CONF_CA_CERTIFICATE: entry.data.get(CONF_CA_CERTIFICATE, ""),
-                CONF_NAME: entry.data.get(CONF_NAME, ""),
-                CONF_IGNORE_CERT_ERRORS: bool(user_input.get(CONF_IGNORE_CERT_ERRORS, False)),
-                CONF_ALLOW_INSECURE_HTTP: bool(
-                    entry.data.get(CONF_ALLOW_INSECURE_HTTP, DEFAULT_ALLOW_INSECURE_HTTP)
-                ),
-            }
-            preview_result, error = await self._async_preview_connection(reauth_data)
-            if error:
-                errors["base"] = error
-            else:
+            api_key = user_input[CONF_API_KEY]
+            _, error = await self._async_preview_connection(
+                {
+                    **entry.data,
+                    CONF_API_KEY: api_key,
+                    CONF_IGNORE_CERT_ERRORS: entry_pref(entry, CONF_IGNORE_CERT_ERRORS, False),
+                }
+            )
+            if not error:
                 return self.async_update_reload_and_abort(
                     entry,
-                    data_updates={
-                        CONF_API_KEY: reauth_data[CONF_API_KEY],
-                        CONF_IGNORE_CERT_ERRORS: reauth_data[CONF_IGNORE_CERT_ERRORS],
-                    },
-                    options=self._options_with_tls_pref(
-                        entry, reauth_data[CONF_IGNORE_CERT_ERRORS]
-                    ),
+                    data_updates={CONF_API_KEY: api_key},
                     reason="reauth_successful",
                 )
+            errors[CONF_API_KEY if error in KEY_ERRORS else "base"] = error
+            if error in KEY_ERRORS:
+                api_key = ""
 
         return self.async_show_form(
             step_id="reauth_confirm",
             data_schema=vol.Schema(
                 {
-                    vol.Required(CONF_API_KEY): str,
-                    vol.Optional(
-                        CONF_IGNORE_CERT_ERRORS,
-                        default=bool(
-                            entry.options.get(
-                                CONF_IGNORE_CERT_ERRORS,
-                                entry.data.get(CONF_IGNORE_CERT_ERRORS, False),
-                            )
-                        ),
-                    ): bool,
+                    vol.Required(
+                        CONF_API_KEY, description={"suggested_value": api_key}
+                    ): API_KEY_SELECTOR
                 }
             ),
             errors=errors,
-            description_placeholders={"host": str(entry.data.get(CONF_HOST, ""))},
+            description_placeholders=self._error_placeholders(host),
         )
 
     @staticmethod
@@ -459,49 +355,21 @@ class LabTetherOptionsFlow(_OptionsFlowBase):
 
     async def async_step_init(self, user_input=None):
         """Manage integration options."""
+        entry = self.config_entry
         errors = {}
         if user_input is not None:
             scan_interval = parse_scan_interval(user_input.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL))
-            if user_input.get(CONF_IGNORE_CERT_ERRORS) and self.config_entry.data.get(CONF_CA_CERTIFICATE):
-                errors["base"] = "invalid_tls_config"
-            elif scan_interval is None:
+            if scan_interval is None:
                 errors[CONF_SCAN_INTERVAL] = "invalid_scan_interval"
             else:
-                options = dict(user_input)
-                options[CONF_SCAN_INTERVAL] = scan_interval
-                return self.async_create_entry(title="", data=options)
+                # Keep the stored TLS setting, which Reconfigure changes.
+                return self.async_create_entry(
+                    title="",
+                    data={**entry.options, **user_input, CONF_SCAN_INTERVAL: scan_interval},
+                )
 
-        options_schema = vol.Schema(
-            {
-                vol.Optional(
-                    CONF_IGNORE_CERT_ERRORS,
-                    default=bool(self.config_entry.options.get(CONF_IGNORE_CERT_ERRORS, self.config_entry.data.get(CONF_IGNORE_CERT_ERRORS, False))),
-                ): bool,
-                vol.Optional(
-                    CONF_IMPORT_BINARY_SENSORS,
-                    default=bool(self.config_entry.options.get(CONF_IMPORT_BINARY_SENSORS, self.config_entry.data.get(CONF_IMPORT_BINARY_SENSORS, DEFAULT_IMPORT_BINARY_SENSORS))),
-                ): bool,
-                vol.Optional(
-                    CONF_IMPORT_SENSORS,
-                    default=bool(self.config_entry.options.get(CONF_IMPORT_SENSORS, self.config_entry.data.get(CONF_IMPORT_SENSORS, DEFAULT_IMPORT_SENSORS))),
-                ): bool,
-                vol.Optional(
-                    CONF_IMPORT_SWITCHES,
-                    default=bool(self.config_entry.options.get(CONF_IMPORT_SWITCHES, self.config_entry.data.get(CONF_IMPORT_SWITCHES, DEFAULT_IMPORT_SWITCHES))),
-                ): bool,
-                vol.Optional(
-                    CONF_ENABLE_RUN_ACTION_SERVICE,
-                    default=bool(
-                        self.config_entry.options.get(
-                            CONF_ENABLE_RUN_ACTION_SERVICE,
-                            self.config_entry.data.get(CONF_ENABLE_RUN_ACTION_SERVICE, DEFAULT_ENABLE_RUN_ACTION_SERVICE),
-                        )
-                    ),
-                ): bool,
-                vol.Optional(
-                    CONF_SCAN_INTERVAL,
-                    default=scan_interval_or_default(self.config_entry.options.get(CONF_SCAN_INTERVAL, self.config_entry.data.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL))),
-                ): vol.All(vol.Coerce(int), vol.Range(min=MIN_SCAN_INTERVAL, max=MAX_SCAN_INTERVAL)),
-            }
+        return self.async_show_form(
+            step_id="init",
+            data_schema=import_schema({**entry.data, **entry.options}),
+            errors=errors,
         )
-        return self.async_show_form(step_id="init", data_schema=options_schema, errors=errors)

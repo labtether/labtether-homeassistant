@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 import pytest
 from homeassistant.exceptions import ConfigEntryAuthFailed
 
-from labtether.api import LabTetherApiError
+from labtether.errors import LabTetherApiError, LabTetherAuthError
 from labtether.coordinator import LabTetherCoordinator, LabTetherData
 
 
@@ -17,7 +17,7 @@ class ControlledAPI:
         self.responses = {
             "assets": [{"id": "new-asset"}],
             "metrics": {"new-asset": {"cpu_used_percent": 12}},
-            "alerts": 3,
+            "alerts": [["new-asset"], ["gone"], []],
         }
         self.release = {name: asyncio.Event() for name in self.responses}
         self.errors = {}
@@ -52,7 +52,7 @@ class ControlledAPI:
     async def async_get_metrics_overview(self):
         return await self._fetch("metrics")
 
-    async def async_get_firing_alerts_count(self):
+    async def async_get_firing_alerts(self):
         return await self._fetch("alerts")
 
 
@@ -89,6 +89,7 @@ async def test_poll_starts_three_requests_and_returns_only_complete_snapshot():
         assert data.get_asset("new-asset")["id"] == "new-asset"
         assert data.get_metrics("new-asset") == {"cpu_used_percent": 12}
         assert data.firing_alerts_count == 3
+        assert list(data.alerting_device_names) == ["new-asset"]
         assert coordinator._seen_asset_ids.keys() == {"new-asset"}
         assert api.finished == set(api.responses)
     finally:
@@ -99,8 +100,8 @@ async def test_poll_starts_three_requests_and_returns_only_complete_snapshot():
 @pytest.mark.parametrize(
     ("error", "expected", "message"),
     [
-        (LabTetherApiError("Unavailable"), Exception, "Error communicating"),
-        (LabTetherApiError("Authentication failed"), ConfigEntryAuthFailed, None),
+        (LabTetherApiError("Unavailable"), Exception, "Unavailable"),
+        (LabTetherAuthError("Authentication failed"), ConfigEntryAuthFailed, None),
         (RuntimeError("Unexpected failure"), RuntimeError, "Unexpected failure"),
         (asyncio.CancelledError(), asyncio.CancelledError, None),
     ],

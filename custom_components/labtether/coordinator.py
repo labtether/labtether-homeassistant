@@ -12,10 +12,12 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from .const import (
+    ALERTING_DEVICES_SHOWN,
     ASSET_IDENTITY_WINDOW_SECONDS,
     DOMAIN,
     DEFAULT_SCAN_INTERVAL,
     MAX_ASSET_IDENTITIES_PER_ENTRY,
+    MEASURED_USAGE,
 )
 
 if TYPE_CHECKING:
@@ -36,6 +38,7 @@ class LabTetherData:
     assets: Sequence[Mapping[str, Any]] = field(default_factory=tuple)
     metrics: dict[str, dict[str, Any]] = field(default_factory=dict)
     firing_alerts_count: int = 0
+    alerting_device_names: Sequence[str] = field(default_factory=tuple)
     _assets_by_id: dict[str, Mapping[str, Any]] = field(
         init=False, repr=False, compare=False
     )
@@ -60,11 +63,21 @@ class LabTetherData:
         return self.metrics.get(asset_id, {})
 
 
+def _alerting_device_names(
+    assets: Sequence[Mapping[str, Any]], alerts: Sequence[Sequence[str]]
+) -> tuple[str, ...]:
+    """Names of the devices with a firing alert, in order, without repeats."""
+    ids = {asset_id for alert in alerts for asset_id in alert}
+    names = {str(asset.get("name") or asset["id"]) for asset in assets if asset["id"] in ids}
+    return tuple(sorted(names, key=str.casefold)[:ALERTING_DEVICES_SHOWN])
+
+
 def _build_coordinator_class() -> type:
     """Build LabTetherCoordinator class when homeassistant is available."""
     from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
     from homeassistant.exceptions import ConfigEntryAuthFailed
-    from .api import LabTetherApiClient, LabTetherApiError
+    from .api import LabTetherApiClient
+    from .errors import LabTetherApiError, LabTetherAuthError
 
     class LabTetherCoordinator(DataUpdateCoordinator[LabTetherData]):
         """Coordinator to poll LabTether API."""
@@ -96,19 +109,15 @@ def _build_coordinator_class() -> type:
                 try:
                     await self.api.async_verify_hub_identity()
                 except LabTetherApiError as err:
-                    if "Authentication failed" in str(err):
-                        raise ConfigEntryAuthFailed from err
-                    raise UpdateFailed(
-                        f"Error communicating with LabTether: {err}"
-                    ) from err
+                    raise UpdateFailed(str(err)) from err
             requests = (
                 asyncio.create_task(self.api.async_get_assets()),
                 asyncio.create_task(self.api.async_get_metrics_overview()),
-                asyncio.create_task(self.api.async_get_firing_alerts_count()),
+                asyncio.create_task(self.api.async_get_firing_alerts()),
             )
             try:
                 try:
-                    assets, metrics, alerts_count = await asyncio.gather(*requests)
+                    assets, metrics, alerts = await asyncio.gather(*requests)
                 except BaseException:
                     # gather propagates failures without stopping sibling requests.
                     # Finish their cleanup before a failed/cancelled poll returns.
@@ -116,10 +125,10 @@ def _build_coordinator_class() -> type:
                         request.cancel()
                     await asyncio.gather(*requests, return_exceptions=True)
                     raise
+            except LabTetherAuthError as err:
+                raise ConfigEntryAuthFailed from err
             except LabTetherApiError as err:
-                if "Authentication failed" in str(err):
-                    raise ConfigEntryAuthFailed from err
-                raise UpdateFailed(f"Error communicating with LabTether: {err}") from err
+                raise UpdateFailed(str(err)) from err
 
             # Bound how many distinct asset IDs (and so entities) a Hub can
             # create in a day, without stopping for good under normal churn.
@@ -133,16 +142,22 @@ def _build_coordinator_class() -> type:
             seen_asset_ids.update(dict.fromkeys((asset["id"] for asset in assets), now))
             if len(seen_asset_ids) > MAX_ASSET_IDENTITIES_PER_ENTRY:
                 raise UpdateFailed(
-                    "LabTether asset identity budget exceeded: the Hub reported more "
-                    f"than {MAX_ASSET_IDENTITIES_PER_ENTRY} different assets in 24 hours. "
-                    "Updates resume as older assets age out"
+                    "This hub has more devices than the integration can load. The "
+                    f"limit is {MAX_ASSET_IDENTITIES_PER_ENTRY} different devices in 24 hours."
                 )
 
             self._seen_asset_ids = seen_asset_ids
+            # A v3 Hub sends usage with each device instead of in one overview.
+            measured = {
+                asset["id"]: asset[MEASURED_USAGE]
+                for asset in assets
+                if asset.get(MEASURED_USAGE)
+            }
             return LabTetherData(
                 assets=assets,
-                metrics=metrics,
-                firing_alerts_count=alerts_count,
+                metrics={**metrics, **measured},
+                firing_alerts_count=len(alerts),
+                alerting_device_names=_alerting_device_names(assets, alerts),
             )
 
     return LabTetherCoordinator

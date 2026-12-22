@@ -52,17 +52,16 @@ Copy `custom_components/labtether` into your Home Assistant
 
 1. Go to **Settings > Devices & Services > Add Integration** and search for
    **LabTether**.
-2. Enter your hub URL (for example `https://lab.local:8443`) and an API key
+2. Enter your hub URL (for example `https://192.0.2.10:8443`) and an API key
    made for this Home Assistant, with only the access it needs: the
    `assets:read`, `metrics:read` and `alerts:read` scopes, plus `actions:exec`
    if you use power switches or `labtether.run_action`.
 3. If your hub uses a private CA, copy its PEM file into the Home Assistant
-   config folder first and enter its path, for example
+   config folder first. Open **Certificate** and enter its path, for example
    `/config/labtether-ca.pem`. Certificate and hub-name checks stay on.
 4. On **Choose what to import**, check the device and alert counts, then pick
    what to create: status sensors, CPU, memory and disk sensors, power
    switches, the `labtether.run_action` action, and how often to poll.
-5. Review the summary and finish.
 
 A few safety notes:
 
@@ -73,13 +72,16 @@ A few safety notes:
 
 ### Change it later
 
-- **Configure** changes what is imported, the polling interval,
-  `labtether.run_action` and the TLS settings.
+- **Configure** changes what is imported, `labtether.run_action` and the
+  polling interval.
 - If the API key stops working, Home Assistant asks you to sign in again
   instead of making you remove and re-add the hub.
-- **Reconfigure** updates the hub URL, CA path or HTTPS setting in place. Keep
-  the CA file where it is; Home Assistant retries setup if it goes missing for
-  a while.
+- **Reconfigure** updates the hub URL, name, CA path or TLS settings in place.
+  Leave the API key empty to keep the current one.
+- If the CA file goes missing, **Settings > System > Repairs** asks for its new
+  path.
+- **Download diagnostics** on the integration's menu saves versions, settings
+  and counts for a bug report, without the hub address, API key or device names.
 - When a device is removed from LabTether for good, you can delete its stale
   device in Home Assistant.
 
@@ -94,13 +96,13 @@ when you leave it empty. Give each hub its own name when you add more than one.
 |--------|------|-------------|
 | Status | Binary sensor | Hub reachability (off when the last poll failed) |
 | Devices | Sensor | Number of devices on the hub |
-| Active alerts | Sensor | Number of firing alerts |
+| Active alerts | Sensor | Number of firing alerts; its `devices` attribute names the devices |
 
 ### One device per machine, VM or container
 
 | Entity | Type | Description |
 |--------|------|-------------|
-| Status | Binary sensor | Online or offline |
+| Status | Binary sensor | Online or offline; unknown while the hub can't tell |
 | CPU usage | Sensor | CPU use in % (hosts, nodes, VMs and containers; unavailable while offline) |
 | Memory usage | Sensor | Memory use in % (hosts, nodes, VMs and containers; unavailable while offline) |
 | Disk usage | Sensor | Disk use in % (hosts, nodes, VMs and LXC containers; unavailable while offline) |
@@ -122,7 +124,8 @@ upgrade, your entities keep the IDs they already have.
 Runs an approved start or stop action from an automation you control. It is off
 by default and does not expose any other connector actions or parameters.
 
-Use `vm.start` / `vm.stop` for VMs, `ct.start` / `ct.stop` for Proxmox
+In the automation editor, pick the device and the action. In YAML, use
+`vm.start` / `vm.stop` for VMs, `ct.start` / `ct.stop` for Proxmox
 containers, and `container.start` / `container.stop` for Docker containers.
 For Proxmox, `vm.shutdown` / `ct.shutdown` ask the guest to shut down, while
 `vm.stop` / `ct.stop` force it off.
@@ -132,11 +135,10 @@ action: labtether.run_action
 data:
   asset_id: "pve-vm-100"
   action: "vm.start"
-  entry_id: "01JLABTETHERHUBENTRY"
-  connector_id: "proxmox"
 ```
 
-`asset_id` is the device's LabTether ID. `entry_id` is optional when that ID
+`asset_id` is the device's LabTether ID, shown next to the model on its device
+page. The editor writes `device_id` instead. `entry_id` is optional when that ID
 is unique across your LabTether hubs. If two hubs have the same ID, the call is
 rejected until you set `entry_id`.
 
@@ -151,7 +153,8 @@ before Home Assistant 2026.2), add
 `https://github.com/labtether/labtether-homeassistant#homeassistant-addon-repo`.
 The first-run setup token and database options are in
 [`addon/labtether/DOCS.md`](addon/labtether/DOCS.md). The add-on runs the hub
-only; install the integration above if you also want LabTether entities.
+and its web console. Install the integration above if you also want LabTether
+entities.
 
 ## Contributing
 

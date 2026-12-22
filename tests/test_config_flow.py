@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent / "custom_components"))
 
+from labtether import errors
 from labtether.const import (
     CONF_API_KEY,
     CONF_CA_CERTIFICATE,
@@ -38,51 +39,103 @@ def test_parse_scan_interval_rejects_signed_and_non_ascii_strings():
     assert parse_scan_interval("３0") is None
 
 
-def test_config_flow_data_schema_requires_host_and_key():
-    """Connection schema should expose host and api_key fields."""
-    from labtether.config_flow import USER_DATA_SCHEMA
+PREVIEW = {
+    "host_label": "lab.local:8443",
+    "asset_count": 9,
+    "telemetry_asset_count": 0,
+    "switchable_asset_count": 3,
+    "alerts_count": 1,
+    "sources_label": "proxmox",
+}
 
-    result = USER_DATA_SCHEMA({"host": "http://localhost:8080", "api_key": "test"})
-    assert result["host"] == "http://localhost:8080"
-    assert result["api_key"] == "test"
-    assert result[CONF_CA_CERTIFICATE] == ""
-    assert "name" in result
-    assert "ignore_cert_errors" in result
-    assert result[CONF_ALLOW_INSECURE_HTTP] is False
+
+def _flow(entry=None):
+    """A flow, for an existing entry when one is given."""
+    from labtether.config_flow import LabTetherConfigFlow
+
+    flow = LabTetherConfigFlow()
+    flow.hass = MagicMock()
+    flow.hass.config_entries.async_entries.return_value = [entry] if entry else []
+    if entry:
+        flow.context = {"entry_id": entry.entry_id}
+        flow.hass.config_entries.async_get_entry.return_value = entry
+    return flow
+
+
+def _entry(**data):
+    entry = MagicMock(entry_id="entry-1", options={}, title="My Lab")
+    entry.data = {
+        CONF_HOST: "https://lab.local:8443",
+        CONF_API_KEY: "old-token",
+        CONF_NAME: "My Lab",
+        CONF_IGNORE_CERT_ERRORS: False,
+        **data,
+    }
+    return entry
+
+
+def _connection(**overrides):
+    """The connection form as Home Assistant sends it, Certificate group nested."""
+    certificate = {
+        CONF_IGNORE_CERT_ERRORS: overrides.pop(CONF_IGNORE_CERT_ERRORS, False),
+        CONF_ALLOW_INSECURE_HTTP: overrides.pop(CONF_ALLOW_INSECURE_HTTP, False),
+    }
+    if CONF_CA_CERTIFICATE in overrides:
+        certificate[CONF_CA_CERTIFICATE] = overrides.pop(CONF_CA_CERTIFICATE)
+    return {
+        CONF_HOST: "https://lab.local:8443",
+        CONF_API_KEY: "token",
+        "certificate": certificate,
+        **overrides,
+    }
+
+
+def _hub(result):
+    """Answer the connection test with a preview, or fail it with an error."""
+    probe = (
+        AsyncMock(side_effect=result)
+        if isinstance(result, Exception)
+        else AsyncMock(return_value=result)
+    )
+    return patch(
+        "labtether.config_flow.LabTetherApiClient.async_get_setup_preview", new=probe
+    )
+
+
+def _suggested(schema, field):
+    marker = next(key for key in schema.schema if key == field)
+    return marker.description["suggested_value"]
 
 
 @pytest.mark.asyncio
 async def test_config_flow_rejects_ca_with_certificate_bypass():
     """A configured CA must never coexist with disabled certificate checks."""
-    from labtether.config_flow import LabTetherConfigFlow
-
-    flow = LabTetherConfigFlow()
-    flow.hass = MagicMock()
-    result = await flow.async_step_user({
-        CONF_HOST: "https://lab.local:8443",
-        CONF_API_KEY: "token",
+    result = await _flow().async_step_user(_connection(**{
         CONF_CA_CERTIFICATE: "/config/labtether-ca.pem",
         CONF_IGNORE_CERT_ERRORS: True,
-    })
-    assert result["errors"]["base"] == "invalid_tls_config"
+    }))
+    assert result["errors"] == {"certificate": "invalid_tls_config"}
+    assert result["data_schema"].schema["certificate"].options == {"collapsed": False}
 
 
 @pytest.mark.asyncio
 async def test_config_flow_rejects_invalid_url():
     """User step should validate URL format before network calls."""
-    from labtether.config_flow import LabTetherConfigFlow
-
-    flow = LabTetherConfigFlow()
-    flow.hass = MagicMock()
-    flow.hass.config_entries.async_entries.return_value = []
-
-    result = await flow.async_step_user({
-        CONF_HOST: "lab.local:8443",
-        CONF_API_KEY: "token",
-    })
+    result = await _flow().async_step_user(_connection(host="https://lab.local:8443/api"))
 
     assert result["type"] == "form"
-    assert result["errors"]["base"] == "invalid_url"
+    assert result["errors"] == {CONF_HOST: "invalid_url"}
+
+
+@pytest.mark.asyncio
+async def test_config_flow_accepts_an_address_without_a_scheme():
+    """The iOS app takes 192.0.2.10:8443; here it was an invalid URL."""
+    flow = _flow()
+    with _hub(PREVIEW):
+        result = await flow.async_step_user(_connection(host=" 192.0.2.10:8443 "))
+
+    assert result["step_id"] == "import_options"
+    assert flow._pending_data[CONF_HOST] == "https://192.0.2.10:8443"
 
 
 @pytest.mark.parametrize(
@@ -121,78 +174,45 @@ def test_config_flow_allows_loopback_http_or_explicit_insecure_opt_in():
 
 
 @pytest.mark.asyncio
-async def test_config_flow_advances_to_import_options_on_success():
-    """Successful connection should proceed to the import-options preview step."""
-    from labtether.config_flow import LabTetherConfigFlow
-
-    flow = LabTetherConfigFlow()
-    flow.hass = MagicMock()
-    flow.hass.config_entries.async_entries.return_value = []
-
-    with patch("labtether.config_flow.async_get_clientsession", return_value=MagicMock()), \
-         patch("labtether.config_flow.LabTetherApiClient.async_get_setup_preview", new=AsyncMock(return_value={
-             "host_label": "lab.local:8443",
-             "asset_count": 12,
-             "telemetry_asset_count": 8,
-             "switchable_asset_count": 4,
-             "alerts_count": 2,
-             "sources_label": "proxmox, docker",
-         })):
-        result = await flow.async_step_user({
-            CONF_HOST: "https://lab.local:8443/",
-            CONF_API_KEY: "token",
-            CONF_NAME: "My Lab",
-            CONF_IGNORE_CERT_ERRORS: True,
-        })
-
-    assert result["type"] == "form"
+async def test_config_flow_saves_flat_data_after_two_steps():
+    """Entries keep the shape older versions saved, without the form's group."""
+    flow = _flow()
+    with _hub(PREVIEW):
+        result = await flow.async_step_user(_connection(name="My Lab"))
     assert result["step_id"] == "import_options"
-    assert result["description_placeholders"]["asset_count"] == "12"
-    assert flow._pending_data[CONF_HOST] == "https://lab.local:8443"
-    assert flow._pending_data[CONF_IGNORE_CERT_ERRORS] is True
+    assert result["description_placeholders"] == {
+        "host_label": "lab.local:8443",
+        "summary": "- Devices: 9\n- With power control: 3\n- Active alerts: 1\n- Sources: proxmox",
+    }
 
-
-@pytest.mark.asyncio
-async def test_config_flow_creates_entry_after_review():
-    """Full flow should create an entry with data and options."""
-    from labtether.config_flow import LabTetherConfigFlow
-
-    flow = LabTetherConfigFlow()
-    flow.hass = MagicMock()
-    flow.hass.config_entries.async_entries.return_value = []
-
-    with patch("labtether.config_flow.async_get_clientsession", return_value=MagicMock()), \
-         patch("labtether.config_flow.LabTetherApiClient.async_get_setup_preview", new=AsyncMock(return_value={
-             "host_label": "lab.local:8443",
-             "asset_count": 9,
-             "telemetry_asset_count": 6,
-             "switchable_asset_count": 3,
-             "alerts_count": 1,
-             "sources_label": "proxmox",
-         })):
-        await flow.async_step_user({
-            CONF_HOST: "https://lab.local:8443",
-            CONF_API_KEY: "token",
-            CONF_NAME: "My Lab",
-        })
-
-    import_result = await flow.async_step_import_options({
+    created = await flow.async_step_import_options({
         CONF_IMPORT_BINARY_SENSORS: True,
         CONF_IMPORT_SENSORS: True,
         CONF_IMPORT_SWITCHES: False,
         CONF_ENABLE_RUN_ACTION_SERVICE: True,
         CONF_SCAN_INTERVAL: 45,
     })
-    assert import_result["step_id"] == "review"
 
-    review_result = await flow.async_step_review({})
-
-    assert review_result["type"] == "create_entry"
-    assert review_result["title"] == "My Lab"
-    assert review_result["data"][CONF_HOST] == "https://lab.local:8443"
-    assert review_result["options"][CONF_SCAN_INTERVAL] == 45
-    assert review_result["options"][CONF_IMPORT_SWITCHES] is False
-    assert review_result["options"][CONF_IGNORE_CERT_ERRORS] is False
+    assert created == {
+        "type": "create_entry",
+        "title": "My Lab",
+        "data": {
+            CONF_HOST: "https://lab.local:8443",
+            CONF_API_KEY: "token",
+            CONF_CA_CERTIFICATE: "",
+            CONF_NAME: "My Lab",
+            CONF_IGNORE_CERT_ERRORS: False,
+            CONF_ALLOW_INSECURE_HTTP: False,
+        },
+        "options": {
+            CONF_IMPORT_BINARY_SENSORS: True,
+            CONF_IMPORT_SENSORS: True,
+            CONF_IMPORT_SWITCHES: False,
+            CONF_ENABLE_RUN_ACTION_SERVICE: True,
+            CONF_SCAN_INTERVAL: 45,
+            CONF_IGNORE_CERT_ERRORS: False,
+        },
+    }
 
 
 @pytest.mark.asyncio
@@ -217,34 +237,40 @@ async def test_config_flow_rejects_malformed_scan_interval():
 
 
 @pytest.mark.asyncio
-async def test_config_flow_surfaces_auth_failures():
-    """Authentication failures should map to invalid_auth."""
-    from labtether.config_flow import LabTetherConfigFlow
-    from labtether.api import LabTetherApiError
+@pytest.mark.parametrize(
+    ("error", "field", "code", "kept_key"),
+    [
+        (errors.LabTetherAuthError("Authentication failed"), CONF_API_KEY, "invalid_auth", ""),
+        (errors.LabTetherPermissionError("scope"), CONF_API_KEY, "missing_scope", ""),
+        (errors.LabTetherNoAnswerError("x"), CONF_HOST, "cannot_connect", "token"),
+        (errors.LabTetherTimeoutError("x"), CONF_HOST, "timeout", "token"),
+        (errors.LabTetherNotHubError("x"), CONF_HOST, "not_labtether", "token"),
+        (errors.LabTetherHubError("Database is starting.", 503), CONF_HOST, "hub_error", "token"),
+        (errors.LabTetherTLSError("x"), "certificate", "tls_error", "token"),
+        (errors.HubCACertificateError("x"), "certificate", "invalid_ca_certificate", "token"),
+    ],
+)
+async def test_config_flow_puts_each_error_on_its_field_and_keeps_the_key(
+    error, field, code, kept_key
+):
+    """A typo in the address made people find and paste their API key again."""
+    with _hub(error):
+        result = await _flow().async_step_user(_connection())
 
-    flow = LabTetherConfigFlow()
-    flow.hass = MagicMock()
-    flow.hass.config_entries.async_entries.return_value = []
-
-    with patch("labtether.config_flow.async_get_clientsession", return_value=MagicMock()), \
-         patch("labtether.config_flow.LabTetherApiClient.async_get_setup_preview", new=AsyncMock(side_effect=LabTetherApiError("Authentication failed"))):
-        result = await flow.async_step_user({
-            CONF_HOST: "https://lab.local:8443",
-            CONF_API_KEY: "bad-token",
-        })
-
-    assert result["type"] == "form"
-    assert result["errors"]["base"] == "invalid_auth"
-    retry_defaults = result["data_schema"]({})
-    assert retry_defaults[CONF_HOST] == "https://lab.local:8443"
-    assert retry_defaults[CONF_API_KEY] == ""
+    assert result["errors"] == {field: code}
+    assert _suggested(result["data_schema"], CONF_HOST) == "https://lab.local:8443"
+    assert _suggested(result["data_schema"], CONF_API_KEY) == kept_key
+    assert result["description_placeholders"]["host"] == "lab.local:8443"
+    if code == "hub_error":
+        assert result["description_placeholders"]["error"] == "Database is starting"
+    component = Path(__file__).parent.parent / "custom_components" / "labtether"
+    assert code in json.loads((component / "strings.json").read_text())["config"]["error"]
 
 
 @pytest.mark.asyncio
 async def test_config_flow_reports_missing_scope_instead_of_connection_failure():
     """A Hub 403 means the key lacks a scope, not that the URL is wrong."""
     from labtether.api import LabTetherApiClient, LabTetherPermissionError
-    from labtether.config_flow import LabTetherConfigFlow
 
     client = LabTetherApiClient(
         host="https://lab.local:8443", api_key="key", session=MagicMock()
@@ -256,34 +282,13 @@ async def test_config_flow_reports_missing_scope_instead_of_connection_failure()
     with pytest.raises(LabTetherPermissionError) as refused:
         await client.async_get_assets()
 
-    flow = LabTetherConfigFlow()
-    flow.hass = MagicMock()
-    flow.hass.config_entries.async_entries.return_value = []
-    with patch("labtether.config_flow.async_get_clientsession", return_value=MagicMock()), \
-         patch("labtether.config_flow.LabTetherApiClient.async_get_setup_preview", new=AsyncMock(side_effect=refused.value)):
-        result = await flow.async_step_user({
-            CONF_HOST: "https://lab.local:8443",
-            CONF_API_KEY: "narrow-token",
-        })
+    with _hub(refused.value):
+        result = await _flow().async_step_user(_connection(api_key="narrow-token"))
 
-    assert result["errors"]["base"] == "missing_scope"
+    assert result["errors"][CONF_API_KEY] == "missing_scope"
     component = Path(__file__).parent.parent / "custom_components" / "labtether"
     for path in (component / "strings.json", component / "translations" / "en.json"):
         assert "actions:exec" in json.loads(path.read_text())["config"]["error"]["missing_scope"]
-
-
-def test_review_copy_uses_markdown_list_in_all_english_catalogs():
-    """HA collapses plain newlines, so review fields must be real Markdown rows."""
-    repo_root = Path(__file__).parent.parent
-    for relative_path in (
-        "custom_components/labtether/strings.json",
-        "custom_components/labtether/translations/en.json",
-    ):
-        catalog = json.loads((repo_root / relative_path).read_text())
-        description = catalog["config"]["step"]["review"]["description"]
-        assert description.startswith("- **Title:**")
-        assert "\n- **Hub:**" in description
-        assert "\n- **Polling interval:**" in description
 
 
 def test_every_config_flow_abort_reason_has_user_text():
@@ -338,153 +343,82 @@ async def test_options_flow_rejects_malformed_submitted_scan_interval():
 
 
 @pytest.mark.asyncio
-async def test_config_flow_aborts_when_host_already_configured():
-    """Duplicate hub URLs should abort instead of creating a second entry."""
-    from labtether.config_flow import LabTetherConfigFlow
+async def test_options_flow_keeps_the_tls_setting_it_no_longer_shows():
+    """Saving options must not turn certificate checks back on, or off, unseen."""
+    from labtether.config_flow import LabTetherOptionsFlow
 
-    existing_entry = MagicMock()
-    existing_entry.data = {CONF_HOST: "https://lab.local:8443"}
-    existing_entry.entry_id = "entry-1"
+    flow = LabTetherOptionsFlow()
+    flow.config_entry = MagicMock(data={}, options={CONF_IGNORE_CERT_ERRORS: True})
 
-    flow = LabTetherConfigFlow()
-    flow.hass = MagicMock()
-    flow.hass.config_entries.async_entries.return_value = [existing_entry]
-
-    with patch("labtether.config_flow.async_get_clientsession", return_value=MagicMock()), \
-         patch("labtether.config_flow.LabTetherApiClient.async_get_setup_preview", new=AsyncMock(return_value={
-             "host_label": "lab.local:8443",
-             "asset_count": 1,
-             "telemetry_asset_count": 1,
-             "switchable_asset_count": 0,
-             "alerts_count": 0,
-             "sources_label": "proxmox",
-         })):
-        result = await flow.async_step_user({
-            CONF_HOST: "https://lab.local:8443/",
-            CONF_API_KEY: "token",
-        })
-
-    assert result["type"] == "abort"
-    assert result["reason"] == "already_configured"
-
-
-@pytest.mark.asyncio
-async def test_config_flow_duplicate_host_match_is_case_insensitive():
-    """Duplicate hub URLs should match URL host casing differences."""
-    from labtether.config_flow import LabTetherConfigFlow
-
-    existing_entry = MagicMock()
-    existing_entry.data = {CONF_HOST: "https://Lab.Local:8443/"}
-    existing_entry.entry_id = "entry-1"
-
-    flow = LabTetherConfigFlow()
-    flow.hass = MagicMock()
-    flow.hass.config_entries.async_entries.return_value = [existing_entry]
-
-    with patch("labtether.config_flow.async_get_clientsession", return_value=MagicMock()), \
-         patch("labtether.config_flow.LabTetherApiClient.async_get_setup_preview", new=AsyncMock(return_value={
-             "host_label": "lab.local:8443",
-             "asset_count": 1,
-             "telemetry_asset_count": 1,
-             "switchable_asset_count": 0,
-             "alerts_count": 0,
-             "sources_label": "proxmox",
-         })):
-        result = await flow.async_step_user({
-            CONF_HOST: "https://lab.local:8443",
-            CONF_API_KEY: "token",
-        })
-
-    assert result["type"] == "abort"
-    assert result["reason"] == "already_configured"
-
-
-@pytest.mark.asyncio
-async def test_reconfigure_updates_existing_entry():
-    """Reconfigure should update the stored host and title."""
-    from labtether.config_flow import LabTetherConfigFlow
-
-    entry = MagicMock()
-    entry.entry_id = "entry-1"
-    entry.data = {
-        CONF_HOST: "https://old.local:8443",
-        CONF_API_KEY: "old-token",
-        CONF_NAME: "Old Lab",
-        CONF_IGNORE_CERT_ERRORS: False,
+    form = await flow.async_step_init()
+    assert [str(key) for key in form["data_schema"].schema] == [
+        CONF_IMPORT_BINARY_SENSORS,
+        CONF_IMPORT_SENSORS,
+        CONF_IMPORT_SWITCHES,
+        CONF_ENABLE_RUN_ACTION_SERVICE,
+        CONF_SCAN_INTERVAL,
+    ]
+    saved = await flow.async_step_init({CONF_IMPORT_SWITCHES: False, CONF_SCAN_INTERVAL: 60})
+    assert saved["data"] == {
+        CONF_IGNORE_CERT_ERRORS: True,
+        CONF_IMPORT_SWITCHES: False,
+        CONF_SCAN_INTERVAL: 60,
     }
-    entry.options = {}
 
-    flow = LabTetherConfigFlow()
-    flow.hass = MagicMock()
-    flow.context = {"entry_id": "entry-1"}
-    flow.hass.config_entries.async_get_entry.return_value = entry
-    flow.hass.config_entries.async_entries.return_value = [entry]
-    flow.hass.config_entries.async_schedule_reload = MagicMock()
 
-    with patch("labtether.config_flow.async_get_clientsession", return_value=MagicMock()), \
-         patch("labtether.config_flow.LabTetherApiClient.async_get_setup_preview", new=AsyncMock(return_value={
-             "host_label": "new.local:8443",
-             "asset_count": 4,
-             "telemetry_asset_count": 2,
-             "switchable_asset_count": 1,
-             "alerts_count": 0,
-             "sources_label": "docker",
-         })):
-        result = await flow.async_step_reconfigure({
-            CONF_HOST: "https://new.local:8443",
-            CONF_API_KEY: "new-token",
-            CONF_NAME: "New Lab",
-            CONF_IGNORE_CERT_ERRORS: True,
-        })
+@pytest.mark.asyncio
+@pytest.mark.parametrize("saved_host", ["https://lab.local:8443", "https://Lab.Local:8443/"])
+async def test_config_flow_aborts_when_host_already_configured(saved_host):
+    """The same hub, written another way, must not become a second entry."""
+    flow = _flow(_entry(host=saved_host))
+    with _hub(PREVIEW):
+        result = await flow.async_step_user(_connection(host="https://lab.local:8443/"))
 
     assert result["type"] == "abort"
+    assert result["reason"] == "already_configured"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("title", "new_title"), [("My Lab", "New Lab"), ("Garage rack", None)]
+)
+async def test_reconfigure_keeps_the_saved_key_and_a_title_the_user_typed(title, new_title):
+    """Moving a hub to a new address needed the key again and reset the title."""
+    entry = _entry()
+    entry.title = title
+    flow = _flow(entry)
+
+    form = await flow.async_step_reconfigure()
+    assert _suggested(form["data_schema"], CONF_API_KEY) == ""
+    values = _connection(host="https://new.local:8443", name="New Lab", ignore_cert_errors=True)
+    del values[CONF_API_KEY]
+    with _hub({**PREVIEW, "host_label": "new.local:8443"}):
+        result = await flow.async_step_reconfigure(values)
+
     assert result["reason"] == "reconfigure_successful"
-    flow.hass.config_entries.async_update_entry.assert_called_once()
-    update_kwargs = flow.hass.config_entries.async_update_entry.call_args.kwargs
-    assert update_kwargs["options"][CONF_IGNORE_CERT_ERRORS] is True
+    update = flow.hass.config_entries.async_update_entry.call_args.kwargs
+    assert update["data"][CONF_HOST] == "https://new.local:8443"
+    assert update["data"][CONF_API_KEY] == "old-token"
+    assert update["options"][CONF_IGNORE_CERT_ERRORS] is True
+    assert update.get("title") == new_title
     flow.hass.config_entries.async_schedule_reload.assert_called_once_with("entry-1")
 
 
 @pytest.mark.asyncio
-async def test_reauth_updates_existing_api_key():
-    """Reauth should update the API key and reload the entry."""
-    from labtether.config_flow import LabTetherConfigFlow
+async def test_reauth_changes_only_the_api_key():
+    """Reauth uses the saved TLS setting and leaves it alone."""
+    entry = _entry()
+    entry.options = {CONF_IGNORE_CERT_ERRORS: True}
+    flow = _flow(entry)
+    form = await flow.async_step_reauth({})
+    assert [str(key) for key in form["data_schema"].schema] == [CONF_API_KEY]
 
-    entry = MagicMock()
-    entry.entry_id = "entry-1"
-    entry.data = {
-        CONF_HOST: "https://lab.local:8443",
-        CONF_API_KEY: "old-token",
-        CONF_NAME: "My Lab",
-        CONF_IGNORE_CERT_ERRORS: False,
-    }
-    entry.options = {}
+    with patch("labtether.config_flow.LabTetherApiClient") as client:
+        client.return_value.async_get_setup_preview = AsyncMock(return_value=PREVIEW)
+        result = await flow.async_step_reauth_confirm({CONF_API_KEY: "fresh-token"})
 
-    flow = LabTetherConfigFlow()
-    flow.hass = MagicMock()
-    flow.context = {"entry_id": "entry-1"}
-    flow.hass.config_entries.async_get_entry.return_value = entry
-    flow.hass.config_entries.async_schedule_reload = MagicMock()
-
-    await flow.async_step_reauth({})
-
-    with patch("labtether.config_flow.async_get_clientsession", return_value=MagicMock()), \
-         patch("labtether.config_flow.LabTetherApiClient.async_get_setup_preview", new=AsyncMock(return_value={
-             "host_label": "lab.local:8443",
-             "asset_count": 4,
-             "telemetry_asset_count": 2,
-             "switchable_asset_count": 1,
-             "alerts_count": 0,
-             "sources_label": "docker",
-         })):
-        result = await flow.async_step_reauth_confirm({
-            CONF_API_KEY: "fresh-token",
-            CONF_IGNORE_CERT_ERRORS: True,
-        })
-
-    assert result["type"] == "abort"
+    assert client.call_args.kwargs["ignore_cert_errors"] is True
     assert result["reason"] == "reauth_successful"
-    flow.hass.config_entries.async_update_entry.assert_called_once()
-    update_kwargs = flow.hass.config_entries.async_update_entry.call_args.kwargs
-    assert update_kwargs["options"][CONF_IGNORE_CERT_ERRORS] is True
+    update = flow.hass.config_entries.async_update_entry.call_args.kwargs
+    assert update == {"data": {**entry.data, CONF_API_KEY: "fresh-token"}}
     flow.hass.config_entries.async_schedule_reload.assert_called_once_with("entry-1")

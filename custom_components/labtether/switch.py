@@ -21,7 +21,9 @@ from .const import (
     POWER_ACTION_SOURCES,
     CONF_IMPORT_SWITCHES,
     DEFAULT_IMPORT_SWITCHES,
+    asset_is_on,
     entry_pref,
+    power_scope,
 )
 from .api import LabTetherApiError, LabTetherPermissionError
 from .coordinator import LabTetherCoordinator
@@ -101,13 +103,10 @@ class LabTetherPowerSwitch(LabTetherEntity, SwitchEntity):
         self._pending_on: bool | None = None
         self._pending_until = 0.0
 
-    def _reported_on(self) -> bool:
-        """Return True if the Hub reports the asset as running."""
+    def _reported_on(self) -> bool | None:
+        """Return whether the Hub reports the asset as running, if it can tell."""
         asset = self._asset
-        if asset is None:
-            return False
-        status = str(asset.get("status", "")).strip().lower()
-        return status in ACTIVE_ASSET_STATUSES
+        return False if asset is None else asset_is_on(asset)
 
     @property
     def available(self) -> bool:
@@ -135,7 +134,7 @@ class LabTetherPowerSwitch(LabTetherEntity, SwitchEntity):
         return last_state in ACTIVE_ASSET_STATUSES
 
     @property
-    def is_on(self) -> bool:
+    def is_on(self) -> bool | None:
         """Return the requested state while an action runs, else the Hub's."""
         if self._pending_on is not None and time.monotonic() < self._pending_until:
             return self._pending_on
@@ -162,6 +161,7 @@ class LabTetherPowerSwitch(LabTetherEntity, SwitchEntity):
     async def _async_run_power_action(self, verb: str) -> None:
         await self._async_require_admin()
         actions = self._power_actions()
+        name = str(self._asset.get("name") or self._asset_id)
         try:
             await self.coordinator.api.async_run_action(
                 asset_id=self._asset_id,
@@ -171,10 +171,12 @@ class LabTetherPowerSwitch(LabTetherEntity, SwitchEntity):
             )
         except LabTetherPermissionError as err:
             raise HomeAssistantError(
-                "The LabTether API key can't control power. Use a key with the actions:exec scope."
+                "The LabTether API key can't control power. Use a key with the "
+                f"{power_scope(self.coordinator.api.api_version)} scope."
             ) from err
         except LabTetherApiError as err:
-            raise HomeAssistantError(f"LabTether could not change the power state: {err}") from err
+            action = "start" if verb == "start" else "shut down"
+            raise HomeAssistantError(f"Could not {action} {name}: {err}") from err
         self._pending_on = verb == "start"
         self._pending_until = time.monotonic() + PENDING_POWER_SECONDS
         self.async_write_ha_state()

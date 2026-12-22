@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- The **Configuration** tab starts with **External URL** and **Owner password**.
+  Passwords, tokens, the encryption key and the database URL are hidden. Your
+  saved options do not change.
+- **Documentation** opens with the four steps to a working console.
+- **Open Web UI** shows "LabTether is starting" and reloads until the console
+  answers. It showed "Bad Gateway".
+
 ## 2.0.1
 
 Runs LabTether Hub 2.0.1. The add-on's options and ports are the same as in

@@ -156,6 +156,29 @@ async def test_usage_sensors_only_for_metrics_the_hub_sends():
 
 
 @pytest.mark.asyncio
+async def test_v3_usage_sensors_wait_for_a_value_and_are_added_once():
+    """A v3 Hub measures nothing for some devices; their sensors stayed unknown.
+    A value that goes away and returns must not add the same sensor twice."""
+    def assets(measured):
+        return [{"id": "h1", "type": "host", "status": "online", "measured_usage": measured}]
+
+    coord = _make_coordinator(assets({}))
+    listeners = []
+    coord.async_add_listener = MagicMock(side_effect=lambda cb: listeners.append(cb) or (lambda: None))
+    hass = MagicMock()
+    entry = MagicMock(entry_id="entry-1", options={}, data={}, async_on_unload=MagicMock())
+    hass.data = {"labtether": {"entry-1": {"coordinator": coord}}}
+    added = []
+    await async_setup_entry(hass, entry, added.extend)
+    assert len(added) == 2  # the hub's own sensors
+
+    for measured in ({"cpu_used_percent": 5.0}, {}, {"cpu_used_percent": 6.0}):
+        coord.data = replace(coord.data, assets=assets(measured))
+        listeners[0]()
+    assert [entity._metric_key for entity in added[2:]] == ["cpu_used_percent"]
+
+
+@pytest.mark.asyncio
 async def test_hub_sensors_stay_when_usage_sensors_are_off():
     """Turning off "CPU, memory and disk sensors" removed the hub's Devices and
     Active alerts sensors too, which that option does not name."""

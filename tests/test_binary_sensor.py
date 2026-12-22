@@ -34,7 +34,7 @@ def test_asset_status_online():
     assert sensor.is_on is True
 
 
-@pytest.mark.parametrize("status", ["running", "RUNNING", "up", "active", "healthy"])
+@pytest.mark.parametrize("status", ["running", "RUNNING", "up", "active", "healthy", "degraded"])
 def test_asset_active_runtime_statuses_are_on(status):
     """Connector-native active states should map to connectivity on."""
     coord = _make_coordinator([
@@ -56,6 +56,13 @@ def test_asset_status_stale_is_off():
     coord = _make_coordinator([{"id": "a1", "name": "Node1", "type": "vm", "source": "proxmox", "status": "stale", "metadata": {}}])
     sensor = LabTetherAssetStatusSensor(coord, "a1")
     assert sensor.is_on is False
+
+
+@pytest.mark.parametrize("status", ["unknown", "", None])
+def test_unknown_status_is_not_shown_as_off(status):
+    """Off starts "device went offline" automations; the Hub said it can't tell."""
+    coord = _make_coordinator([{"id": "a1", "name": "Node1", "status": status}])
+    assert LabTetherAssetStatusSensor(coord, "a1").is_on is None
 
 
 def test_hub_status_reflects_coordinator():
