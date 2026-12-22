@@ -63,7 +63,7 @@ async def test_custom_ca_preserves_certificate_and_hostname_checks(tmp_path):
     try:
         async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(ssl=default_context)) as session:
             untrusted = LabTetherApiClient(f"https://localhost:{port}", "test-key", session)
-            with pytest.raises(LabTetherApiError, match="TLS certificate verification failed"):
+            with pytest.raises(LabTetherApiError, match="certificate of .* is not trusted"):
                 await untrusted.async_verify_hub_identity()
 
             trusted_context = load_hub_ca_context(str(ca))
@@ -79,7 +79,7 @@ async def test_custom_ca_preserves_certificate_and_hostname_checks(tmp_path):
                 f"https://127.0.0.1:{port}", "test-key", session,
                 ssl_context=trusted_context,
             )
-            with pytest.raises(LabTetherApiError, match="TLS certificate verification failed"):
+            with pytest.raises(LabTetherApiError, match="certificate of .* is not trusted"):
                 await wrong_name.async_verify_hub_identity()
     finally:
         server.close()

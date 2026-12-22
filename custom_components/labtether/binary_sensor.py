@@ -11,10 +11,10 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import (
-    ACTIVE_ASSET_STATUSES,
     DOMAIN,
     CONF_IMPORT_BINARY_SENSORS,
     DEFAULT_IMPORT_BINARY_SENSORS,
+    asset_is_on,
     entry_pref,
 )
 from .coordinator import LabTetherCoordinator
@@ -96,10 +96,7 @@ class LabTetherAssetStatusSensor(LabTetherEntity, BinarySensorEntity):
         self._attr_unique_id = f"{DOMAIN}_{coordinator.entry_id}_{asset_id}_status"
 
     @property
-    def is_on(self) -> bool:
-        """Return True if the asset is online."""
+    def is_on(self) -> bool | None:
+        """Return whether the asset is online, or None while the Hub can't tell."""
         asset = self._asset
-        if asset is None:
-            return False
-        status = str(asset.get("status", "")).strip().lower()
-        return status in ACTIVE_ASSET_STATUSES
+        return False if asset is None else asset_is_on(asset)

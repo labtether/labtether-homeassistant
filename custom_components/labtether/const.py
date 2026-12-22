@@ -22,6 +22,8 @@ MAX_ASSET_IDENTITIES_PER_ENTRY = 4096
 # Asset IDs count toward the budget above for this long after they were last
 # seen, so normal churn (such as recreated Docker containers) ages out.
 ASSET_IDENTITY_WINDOW_SECONDS = 24 * 60 * 60
+# Names listed on the Active alerts sensor; its count covers every alert.
+ALERTING_DEVICES_SHOWN = 50
 MAX_ASSET_ID_LENGTH = 256
 MAX_ASSET_FIELD_LENGTH = 1024
 DEFAULT_IMPORT_BINARY_SENSORS = True
@@ -53,6 +55,9 @@ API_V2_NODES = "/api/v2/nodes"
 API_V2_ALERTS = "/api/v2/alerts"
 API_V2_ASSET_POWER = "/api/v2/assets/{asset_id}/power"
 
+# Public on every v3 Hub, also those without a root route
+API_DISCOVER = "/api/v1/discover"
+
 # HA platforms to set up
 PLATFORMS = ["sensor", "binary_sensor", "switch"]
 
@@ -60,7 +65,12 @@ PLATFORMS = ["sensor", "binary_sensor", "switch"]
 # containers as "docker-container"; "container" covers Proxmox LXC and older Hubs.
 CONTROLLABLE_KINDS = {"vm", "container", "docker-container"}
 POWER_ACTION_SOURCES = {"proxmox", "truenas", "docker"}
-ACTIVE_ASSET_STATUSES = frozenset({"online", "running", "up", "active", "healthy"})
+# A degraded device is connected and reports a problem.
+ACTIVE_ASSET_STATUSES = frozenset(
+    {"online", "running", "up", "active", "healthy", "degraded"}
+)
+# The Hub has no answer yet, which is not the same as offline.
+UNKNOWN_ASSET_STATUSES = frozenset({"", "unknown"})
 # A device in one of these states sends no telemetry, so its last CPU, memory
 # and disk values are old. The LabTether console hides them too.
 INACTIVE_ASSET_STATUSES = frozenset({"offline", "stopped", "exited", "down", "dead"})
@@ -91,6 +101,29 @@ TELEMETRY_KINDS = frozenset(USAGE_METRICS_BY_KIND)
 def usage_metrics(kind) -> frozenset[str]:
     """Return the usage metrics the Hub sends for an asset kind."""
     return USAGE_METRICS_BY_KIND.get(kind, frozenset())
+
+
+# Set on assets of a v3 Hub: the usage values it measured for that device. A v2
+# Hub sends usage apart from the assets, by kind.
+MEASURED_USAGE = "measured_usage"
+
+
+def asset_usage_metrics(asset) -> frozenset[str]:
+    """Return the usage metrics that have a value to show for an asset."""
+    metrics = usage_metrics(asset.get("type"))
+    measured = asset.get(MEASURED_USAGE)
+    return metrics if measured is None else metrics & measured.keys()
+
+
+def asset_is_on(asset) -> bool | None:
+    """Return whether the Hub reports an asset as up, or None if it can't tell."""
+    status = str(asset.get("status") or "").strip().lower()
+    return None if status in UNKNOWN_ASSET_STATUSES else status in ACTIVE_ASSET_STATUSES
+
+
+def power_scope(api_version) -> str:
+    """Return the API key scope a Hub asks for before it changes power."""
+    return "assets:run" if api_version == "v3" else "actions:exec"
 
 
 DEFAULT_HUB_DEVICE_NAME = "LabTether Hub"
@@ -144,3 +177,8 @@ def hub_registry_key(entry_id: str) -> str:
 def asset_registry_key(entry_id: str, asset_id: str) -> str:
     """Return the asset device registry key for a config entry."""
     return f"{entry_id}:asset:{asset_id}"
+
+
+def ca_issue_id(entry_id: str) -> str:
+    """Return the repair ID for a config entry whose CA file can't be read."""
+    return f"ca_certificate_unreadable_{entry_id}"

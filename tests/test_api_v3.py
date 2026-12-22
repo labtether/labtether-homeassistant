@@ -123,6 +123,7 @@ async def test_v3_get_assets_normalizes_nodes_and_filters_home_assistant():
                 "capabilities": ["metrics", "power"],
                 "last_seen_unix": 1700000000,
             },
+            "measured_usage": {},
         }
     ]
 
@@ -202,11 +203,10 @@ async def test_v3_firing_alerts_count_and_validation():
         ("container.stop", None, {"action": "shutdown", "force": True}),
         ("vm.reboot", {"reason": "patching"}, {"action": "reboot", "force": False, "reason": "patching"}),
         (
-            "vm.start",
+            "wake",
             {"mac_address": "00:11:22:33:44:55"},
             {"action": "wake_on_lan", "force": False, "mac_address": "00:11:22:33:44:55"},
         ),
-        ("container.start", None, {"action": "wake_on_lan", "force": False}),
     ],
 )
 async def test_v3_run_action_maps_power_verbs_and_encodes_asset_id(
@@ -215,7 +215,7 @@ async def test_v3_run_action_maps_power_verbs_and_encodes_asset_id(
     """Power calls must target the URL-encoded v3 power endpoint."""
     client = _client(api_version="v3")
     client._session.request = MagicMock(
-        return_value=_mock_response({"status": "accepted"}, status=202)
+        return_value=_mock_response({"status": "succeeded"})
     )
 
     result = await client.async_run_action(
@@ -226,7 +226,7 @@ async def test_v3_run_action_maps_power_verbs_and_encodes_asset_id(
         params=params,
     )
 
-    assert result == {"status": "accepted"}
+    assert result == {"status": "succeeded"}
     call = client._session.request.call_args
     assert call.args == (
         "POST",
@@ -236,13 +236,55 @@ async def test_v3_run_action_maps_power_verbs_and_encodes_asset_id(
 
 
 @pytest.mark.asyncio
+async def test_v3_power_request_that_was_not_carried_out_is_an_error():
+    """The first 3.0 Hubs answer 200 "allowed" and send nothing to the device."""
+    client = _client(api_version="v3")
+    client._session.request = MagicMock(return_value=_mock_response({"status": "allowed"}))
+    with pytest.raises(LabTetherApiError, match="did not carry it out"):
+        await client.async_run_action(asset_id="nas01", action_id="reboot")
+
+
+@pytest.mark.asyncio
 async def test_v3_run_action_rejects_unsupported_action():
     client = _client(api_version="v3")
     client._session.request = MagicMock()
 
     with pytest.raises(LabTetherApiError, match="Unsupported power action"):
         await client.async_run_action(asset_id="nas01", action_id="snapshot.delete")
+    # Wake-on-LAN does not start a VM: the switch would say on and the VM stay off.
+    for start in ("vm.start", "ct.start", "container.start"):
+        with pytest.raises(LabTetherApiError, match="can't start this device yet"):
+            await client.async_run_action(asset_id="vm-100", action_id=start)
     client._session.request.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("version", ["3.0.0", "v3.0.0", "0.1.0"])
+async def test_v3_hub_without_a_root_route_is_found_by_discovery(version):
+    """Setup against a v3 Hub always failed: it answered / with 404."""
+    client = _client()
+    client._session.request = MagicMock(
+        side_effect=[
+            _mock_response({"error": "not found"}, status=404),
+            _mock_response(
+                {"name": "LabTether Hub", "version": version, "protocol_version": 3}
+            ),
+        ]
+    )
+    await client.async_verify_hub_identity()
+    assert client.api_version == "v3"
+    assert client.hub_version == version
+    assert [call.kwargs["headers"] for call in client._session.request.call_args_list] == [{}, {}]
+
+    # Later v3 Hubs name themselves on /. Their builds may still report 0.1.0.
+    client = _client()
+    client._session.request = MagicMock(
+        return_value=_mock_response(
+            {"service": "labtether-hub", "name": "LabTether Hub", "version": version}
+        )
+    )
+    await client.async_verify_hub_identity()
+    assert client.api_version == "v3"
 
 
 @pytest.mark.asyncio
@@ -253,7 +295,20 @@ async def test_coordinator_discovers_v3_lazily_when_api_version_is_unknown():
         side_effect=[
             _mock_response({"service": "labtether-hub", "api_version": "v3"}),
             _mock_response(
-                [{"asset_id": "nas01", "name": "NAS 01", "status": "online"}]
+                [
+                    {
+                        "asset_id": "nas01",
+                        "name": "NAS 01",
+                        "status": "online",
+                        "metrics": {
+                            "cpu_percent": 12.0,
+                            "memory_percent": 41.5,
+                            "disk_percent": None,
+                            "updated_unix": 1797900000,
+                        },
+                    },
+                    {"asset_id": "nas02", "status": "unknown", "metrics": None},
+                ]
             ),
             _mock_response([{"asset_id": "nas01", "active": True}]),
         ]
@@ -269,5 +324,8 @@ async def test_coordinator_discovers_v3_lazily_when_api_version_is_unknown():
         "https://hub.example.test:8443/api/v2/alerts",
     ]
     assert data.get_asset("nas01")["name"] == "NAS 01"
-    assert data.metrics == {}
+    assert data.metrics == {
+        "nas01": {"cpu_used_percent": 12.0, "memory_used_percent": 41.5}
+    }
     assert data.firing_alerts_count == 1
+    assert data.alerting_device_names == ("NAS 01",)

@@ -116,6 +116,8 @@ class LabTetherEntity(CoordinatorEntity[LabTetherCoordinator]):
             name=str(asset.get("name") or "").strip() or self._asset_id,
             manufacturer="LabTether",
             model=_device_model(asset),
+            # The ID labtether.run_action takes in YAML.
+            model_id=self._asset_id,
             sw_version=_software_version(asset),
         )
         # Link non-hub assets to the hub device. Home Assistant 2026.8 and newer
@@ -149,7 +151,7 @@ class LabTetherHubEntity(CoordinatorEntity[LabTetherCoordinator]):
             configuration_url=self._configuration_url(),
         )
 
-    def _configuration_url(self) -> str:
-        """The console address found at setup, else the Hub URL."""
+    def _configuration_url(self) -> str | None:
+        """The console address the Hub named at setup; its API shows no page."""
         url = getattr(self.coordinator, "configuration_url", None)
-        return url if isinstance(url, str) and url else self.coordinator.api.host
+        return url if isinstance(url, str) and url else None

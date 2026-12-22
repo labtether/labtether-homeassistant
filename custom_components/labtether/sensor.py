@@ -17,9 +17,9 @@ from .const import (
     DOMAIN,
     INACTIVE_ASSET_STATUSES,
     MEMORY_METRIC,
-    TELEMETRY_KINDS,
     CONF_IMPORT_SENSORS,
     DEFAULT_IMPORT_SENSORS,
+    asset_usage_metrics,
     entry_pref,
     usage_metrics,
 )
@@ -47,49 +47,37 @@ async def async_setup_entry(
         async_add_entities(entities)
         return
 
-    known_asset_ids: set[str] = set()
+    added: set[tuple[str, str]] = set()
 
-    def _telemetry_asset_ids() -> set[str]:
-        return {
-            asset["id"]
+    def _new_usage_sensors() -> list[SensorEntity]:
+        """One sensor per usage metric the Hub sends, once per device."""
+        nonlocal added
+        # A device that is gone, or changed kind, gets its sensors again when it
+        # returns. One that only stopped reporting a value keeps its sensors.
+        added = {
+            (asset["id"], metric)
             for asset in coordinator.data.assets
-            if asset.get("type", "") in TELEMETRY_KINDS and "id" in asset
+            for metric in usage_metrics(asset.get("type"))
+            if (asset["id"], metric) in added
         }
+        sensors: list[SensorEntity] = []
+        for asset in coordinator.data.assets:
+            metrics = asset_usage_metrics(asset)
+            for sensor_class in _USAGE_SENSORS:
+                key = (asset["id"], sensor_class._metric_key)
+                if key[1] in metrics and key not in added:
+                    added.add(key)
+                    sensors.append(sensor_class(coordinator, asset["id"]))
+        return sensors
 
-    for asset in coordinator.data.assets:
-        if asset.get("type", "") in TELEMETRY_KINDS:
-            entities.extend(_usage_sensors(coordinator, asset))
-            known_asset_ids.add(asset["id"])
-
-    async_add_entities(entities)
+    async_add_entities([*entities, *_new_usage_sensors()])
 
     @callback
     def _async_add_new_entities() -> None:
-        nonlocal known_asset_ids
-        current_asset_ids = _telemetry_asset_ids()
-        new_asset_ids = sorted(current_asset_ids - known_asset_ids)
-        known_asset_ids = current_asset_ids
-        if not new_asset_ids:
-            return
-
-        new_entities: list[SensorEntity] = []
-        for asset_id in new_asset_ids:
-            new_entities.extend(
-                _usage_sensors(coordinator, coordinator.data.get_asset(asset_id))
-            )
-        async_add_entities(new_entities)
+        if new_entities := _new_usage_sensors():
+            async_add_entities(new_entities)
 
     entry.async_on_unload(coordinator.async_add_listener(_async_add_new_entities))
-
-
-def _usage_sensors(coordinator: LabTetherCoordinator, asset) -> list[SensorEntity]:
-    """One sensor per usage metric the Hub sends for this asset's kind."""
-    metrics = usage_metrics(asset.get("type", ""))
-    return [
-        sensor_class(coordinator, asset["id"])
-        for sensor_class in (LabTetherCpuSensor, LabTetherMemorySensor, LabTetherDiskSensor)
-        if sensor_class._metric_key in metrics
-    ]
 
 
 class LabTetherTotalAssetsSensor(LabTetherHubEntity, SensorEntity):
@@ -121,6 +109,11 @@ class LabTetherActiveAlertsSensor(LabTetherHubEntity, SensorEntity):
     @property
     def native_value(self) -> int:
         return self.coordinator.data.firing_alerts_count
+
+    @property
+    def extra_state_attributes(self) -> dict[str, list[str]]:
+        """Name the devices that have a firing alert."""
+        return {"devices": list(self.coordinator.data.alerting_device_names)}
 
 
 class _LabTetherMetricSensor(LabTetherEntity, SensorEntity):
@@ -169,3 +162,6 @@ class LabTetherDiskSensor(_LabTetherMetricSensor):
 
     _attr_translation_key = "disk_usage"
     _metric_key = DISK_METRIC
+
+
+_USAGE_SENSORS = (LabTetherCpuSensor, LabTetherMemorySensor, LabTetherDiskSensor)

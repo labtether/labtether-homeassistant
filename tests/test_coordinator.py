@@ -57,7 +57,7 @@ async def test_coordinator_limits_asset_identity_churn_and_recovers(monkeypatch)
         ]
     )
     api.async_get_metrics_overview = AsyncMock(return_value={})
-    api.async_get_firing_alerts_count = AsyncMock(return_value=0)
+    api.async_get_firing_alerts = AsyncMock(return_value=[])
     coordinator = LabTetherCoordinator(MagicMock(), api, "entry-1")
     now = 1000.0
     coordinator._clock = lambda: now
@@ -65,7 +65,7 @@ async def test_coordinator_limits_asset_identity_churn_and_recovers(monkeypatch)
     await coordinator._async_update_data()
     now += 60
     await coordinator._async_update_data()
-    with pytest.raises(Exception, match="asset identity budget exceeded"):
+    with pytest.raises(Exception, match="more devices than the integration can load"):
         await coordinator._async_update_data()
     assert coordinator._seen_asset_ids.keys() == {"asset-1", "asset-2"}
 
