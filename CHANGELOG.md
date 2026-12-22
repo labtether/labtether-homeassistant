@@ -3,6 +3,49 @@
 All notable changes to the LabTether Home Assistant integration and add-on.
 Add-on-only notes are also in [`addon/labtether/CHANGELOG.md`](addon/labtether/CHANGELOG.md).
 
+## Unreleased
+
+### Integration
+
+- Setup works with a 3.0 hub. It always failed: the integration looked for a
+  page the first 3.0 hubs do not have.
+- Setup has two steps instead of three; the review page is gone. The API key is
+  hidden while you type, and stays in the form when the error is about
+  something else. An address without `https://` works. Each error shows on its
+  field, and no answer, a slow hub and an address that is not a LabTether hub
+  have their own messages. The CA path and the TLS switches are under
+  **Certificate**.
+- **Reconfigure** keeps the current API key when you leave the field empty, and
+  keeps a title you changed in Home Assistant. **Ignore TLS certificate errors**
+  is now only there, not under **Configure** or in the new-key form. Your
+  current setting stays.
+- `labtether.run_action` has a device picker and a list of actions. Existing
+  automations that use `asset_id`, `entry_id` or `connector_id` keep working.
+- A CA certificate that can't be read shows under **Repairs**, which asks for
+  its new path.
+- **Status** is unknown, not off, while the hub can't tell whether a device is
+  online. A degraded device is on: it is connected.
+- **Active alerts** lists the devices with a firing alert in its `devices`
+  attribute.
+- The device page shows the LabTether device ID next to the model. The hub
+  device has a **Visit** link only when the hub names a web console.
+- CPU, memory and disk sensors for a device on a 3.0 hub appear once the hub has
+  measured a value. Starting a VM or container on a 3.0 hub says the hub can't
+  do it yet; it sent Wake-on-LAN, which does not start one.
+- A shutdown or restart that a 3.0 hub accepted but did not carry out is an
+  error, not a success.
+- The integration has a diagnostics download, without the hub address, API key
+  or device names.
+- Entity IDs, history, options and saved connections do not change.
+
+### Add-on
+
+- The **Configuration** tab starts with **External URL** and **Owner password**,
+  and hides passwords, tokens, the encryption key and the database URL.
+- **Documentation** opens with the four steps to a working console.
+- **Open Web UI** shows "LabTether is starting" and reloads until the console
+  answers. It showed "Bad Gateway".
+
 ## 2.0.1
 
 Released with LabTether Hub 2.0.1.
