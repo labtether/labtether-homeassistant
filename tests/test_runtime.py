@@ -84,7 +84,7 @@ def test_select_service_target_rejects_ambiguous_asset_without_entry_id():
         }
     }
 
-    with pytest.raises(integration.vol.Invalid, match="Set entry_id"):
+    with pytest.raises(integration.vol.Invalid, match="set entry_id"):
         integration._select_service_target(hass, "shared")
 
     selected = integration._select_service_target(hass, "shared", "entry-b")
@@ -142,8 +142,43 @@ async def test_run_action_service_is_admin_only_and_bounded_to_power_actions(mon
         "connector_id": "proxmox",
         "params": {"force": True},
     }
-    with pytest.raises(integration.vol.Invalid, match="can.t run .snapshot.delete."):
+    with pytest.raises(integration.vol.Invalid, match="can.t run snapshot.delete on VM"):
         await handler(arbitrary_call)
+
+
+@pytest.mark.asyncio
+async def test_run_action_service_takes_the_device_picked_in_the_editor(monkeypatch):
+    """Two hubs can have the same device ID; a picked device names its hub."""
+    entries = {}
+    for entry_id in ("entry-a", "entry-b"):
+        coordinator = MagicMock()
+        coordinator.data = LabTetherData(
+            assets=[{"id": "vm:100", "name": "web01", "type": "vm", "source": "proxmox"}]
+        )
+        client = MagicMock()
+        client.async_run_action = AsyncMock()
+        entries[entry_id] = {"coordinator": coordinator, "client": client, "entry": _run_action_entry()}
+    hass = MagicMock()
+    hass.services.has_service.return_value = False
+    hass.data = {"labtether": entries}
+    register = MagicMock()
+    monkeypatch.setattr(integration, "async_register_admin_service", register)
+    integration._register_run_action_service(hass)
+    handler = register.call_args.args[3]
+    devices = {
+        "device-b": MagicMock(
+            identifiers={("other", "x", "y"), ("labtether", asset_registry_key("entry-b", "vm:100"))}
+        ),
+        "device-hub": MagicMock(identifiers={("labtether", hub_registry_key("entry-b"))}),
+    }
+    monkeypatch.setattr(integration.dr, "async_get", lambda hass: MagicMock(async_get=devices.get))
+
+    await handler(MagicMock(data={"device_id": "device-b", "action": "vm.start"}))
+    entries["entry-a"]["client"].async_run_action.assert_not_awaited()
+    assert entries["entry-b"]["client"].async_run_action.call_args.kwargs["asset_id"] == "vm:100"
+    for device_id in ("device-hub", "removed"):
+        with pytest.raises(integration.vol.Invalid, match="Pick a VM or container"):
+            await handler(MagicMock(data={"device_id": device_id, "action": "vm.start"}))
 
 
 @pytest.mark.asyncio
@@ -177,7 +212,7 @@ async def test_run_action_service_requires_entry_for_duplicate_asset_ids(monkeyp
 
     ambiguous_call = MagicMock()
     ambiguous_call.data = {"asset_id": "shared", "action": "vm.start"}
-    with pytest.raises(integration.vol.Invalid, match="Set entry_id"):
+    with pytest.raises(integration.vol.Invalid, match="set entry_id"):
         await handler(ambiguous_call)
     clients[0].async_run_action.assert_not_awaited()
     clients[1].async_run_action.assert_not_awaited()
@@ -233,7 +268,7 @@ async def test_run_action_service_does_not_expose_disabled_entry(monkeypatch):
         "action": "vm.start",
         "entry_id": "entry-disabled",
     }
-    with pytest.raises(integration.vol.Invalid, match="No LabTether hub with run_action turned on"):
+    with pytest.raises(integration.vol.Invalid, match="No hub with actions turned on"):
         await handler(call)
     disabled_client.async_run_action.assert_not_awaited()
 
@@ -497,7 +532,8 @@ def test_existing_never_filled_usage_sensors_are_removed_at_setup():
     coordinator.data = LabTetherData(assets=[
         {"id": "docker-host-h1", "type": "container-host", "source": "docker", "status": "online"},
         {"id": "docker-ct-h1-abc", "type": "docker-container", "source": "docker", "status": "online"},
-        {"id": "h1", "type": "host", "source": "agent", "status": "online"},
+        # A v3 Hub that has no value right now must not cost the device its sensors.
+        {"id": "h1", "type": "host", "source": "agent", "status": "online", "measured_usage": {}},
     ])
     entries = []
     for unique_id in (

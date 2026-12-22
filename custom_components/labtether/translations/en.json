@@ -3,61 +3,98 @@
     "step": {
       "user": {
         "title": "Connect to LabTether",
-        "description": "Enter the hub URL and an API key. The URL needs HTTPS unless it is a loopback address. For a private CA, enter the full path of its PEM file inside Home Assistant.",
+        "description": "Enter the hub's address and an API key.",
         "data": {
           "host": "Hub URL",
           "api_key": "API key",
-          "ca_certificate": "CA certificate PEM path (optional)",
-          "name": "Name (optional)",
-          "ignore_cert_errors": "Ignore TLS certificate errors",
-          "allow_insecure_http": "Allow API key over insecure HTTP"
+          "name": "Name (optional)"
+        },
+        "data_description": {
+          "host": "For example https://192.0.2.10:8443",
+          "api_key": "Needs the scopes assets:read, metrics:read and alerts:read. Add actions:exec for power switches.",
+          "name": "Names the hub device in Home Assistant."
+        },
+        "sections": {
+          "certificate": {
+            "name": "Certificate",
+            "data": {
+              "ca_certificate": "CA certificate path (optional)",
+              "ignore_cert_errors": "Ignore TLS certificate errors",
+              "allow_insecure_http": "Allow API key over insecure HTTP"
+            },
+            "data_description": {
+              "ca_certificate": "Path inside Home Assistant, for example /config/labtether-ca.pem",
+              "ignore_cert_errors": "Any machine on the network path can then read the API key.",
+              "allow_insecure_http": "Sends the API key unencrypted."
+            }
+          }
         }
       },
       "import_options": {
         "title": "Choose what to import",
-        "description": "**{host_label}**\n- Devices: {asset_count}\n- With CPU, memory and disk: {telemetry_asset_count}\n- With power control: {switchable_asset_count}\n- Active alerts: {alerts_count}\n- Sources: {sources_label}",
+        "description": "**{host_label}**\n{summary}",
         "data": {
           "import_status_entities": "Status sensors",
           "import_telemetry_sensors": "CPU, memory and disk sensors",
           "import_power_switches": "Power switches",
-          "enable_run_action_service": "Enable labtether.run_action",
+          "enable_run_action_service": "Allow actions from automations",
           "scan_interval_seconds": "Polling interval (seconds)"
+        },
+        "data_description": {
+          "enable_run_action_service": "Adds the labtether.run_action service. Administrators only."
         }
-      },
-      "review": {
-        "title": "Review setup",
-        "description": "- **Title:** {title}\n- **Hub:** {host}\n- **CA certificate:** {ca_certificate}\n- **Ignore TLS certificate errors:** {ignore_cert_errors}\n- **Allow insecure HTTP:** {allow_insecure_http}\n- **Status sensors:** {import_status_entities}\n- **CPU, memory and disk sensors:** {import_telemetry_sensors}\n- **Power switches:** {import_power_switches}\n- **labtether.run_action:** {enable_run_action_service}\n- **Polling interval:** {scan_interval}s\n- **Devices:** {asset_count}\n- **Active alerts:** {alerts_count}",
-        "data": {}
       },
       "reconfigure": {
         "title": "Update the LabTether connection",
         "data": {
           "host": "Hub URL",
           "api_key": "API key",
-          "ca_certificate": "CA certificate PEM path (optional)",
-          "name": "Name (optional)",
-          "ignore_cert_errors": "Ignore TLS certificate errors",
-          "allow_insecure_http": "Allow API key over insecure HTTP"
+          "name": "Name (optional)"
+        },
+        "data_description": {
+          "host": "For example https://192.0.2.10:8443",
+          "api_key": "Leave empty to keep the current key.",
+          "name": "Names the hub device in Home Assistant."
+        },
+        "sections": {
+          "certificate": {
+            "name": "Certificate",
+            "data": {
+              "ca_certificate": "CA certificate path (optional)",
+              "ignore_cert_errors": "Ignore TLS certificate errors",
+              "allow_insecure_http": "Allow API key over insecure HTTP"
+            },
+            "data_description": {
+              "ca_certificate": "Path inside Home Assistant, for example /config/labtether-ca.pem",
+              "ignore_cert_errors": "Any machine on the network path can then read the API key.",
+              "allow_insecure_http": "Sends the API key unencrypted."
+            }
+          }
         }
       },
       "reauth_confirm": {
         "title": "Reconnect to LabTether",
         "description": "{host} rejected the API key. Enter a new key.",
         "data": {
-          "api_key": "API key",
-          "ignore_cert_errors": "Ignore TLS certificate errors"
+          "api_key": "API key"
+        },
+        "data_description": {
+          "api_key": "Needs the scopes assets:read, metrics:read and alerts:read. Add actions:exec for power switches."
         }
       }
     },
     "error": {
-      "cannot_connect": "Can't connect to a LabTether hub at this URL. Check the URL and the network path.",
+      "cannot_connect": "No answer from {host}. Check the address and that the hub is running.",
+      "timeout": "The hub took too long to answer.",
+      "not_labtether": "{host} answered, but it is not a LabTether hub.",
+      "hub_error": "{host} could not finish the request: {error}.",
       "invalid_auth": "The hub rejected this API key. Enter a valid key.",
-      "missing_scope": "This API key is missing a scope. Use a key with assets:read, metrics:read and alerts:read, plus actions:exec for power switches and labtether.run_action.",
+      "missing_scope": "This API key is missing a scope. Use a key with assets:read, metrics:read and alerts:read, plus actions:exec for power switches and actions from automations.",
       "invalid_ca_certificate": "No valid PEM certificate at this path. Enter the full path of a PEM file inside Home Assistant.",
       "invalid_tls_config": "A CA certificate path needs an HTTPS URL with Ignore TLS certificate errors turned off.",
       "invalid_scan_interval": "Enter a polling interval from 5 to 3600 seconds.",
-      "invalid_url": "Enter the hub URL as https://host:port, without a user name, password or path. Plain HTTP works only for loopback addresses or with Allow API key over insecure HTTP turned on.",
-      "tls_error": "The hub's certificate is not trusted. For a private CA, enter the path of its PEM file.",
+      "invalid_url": "Enter the address as https://host:port, without a user name, password or path. For a plain HTTP address on another machine, turn on Allow API key over insecure HTTP under Certificate.",
+      "tls_error": "The certificate of {host} is not trusted. For a private CA, enter the path of its PEM file.",
       "unknown": "Unexpected error. The Home Assistant log has the details."
     },
     "abort": {
@@ -72,17 +109,18 @@
       "init": {
         "title": "LabTether options",
         "data": {
-          "ignore_cert_errors": "Ignore TLS certificate errors",
           "import_status_entities": "Status sensors",
           "import_telemetry_sensors": "CPU, memory and disk sensors",
           "import_power_switches": "Power switches",
-          "enable_run_action_service": "Enable labtether.run_action",
+          "enable_run_action_service": "Allow actions from automations",
           "scan_interval_seconds": "Polling interval (seconds)"
+        },
+        "data_description": {
+          "enable_run_action_service": "Adds the labtether.run_action service. Administrators only."
         }
       }
     },
     "error": {
-      "invalid_tls_config": "Turn off Ignore TLS certificate errors while a CA certificate path is set.",
       "invalid_scan_interval": "Enter a polling interval from 5 to 3600 seconds."
     }
   },
@@ -112,6 +150,47 @@
     "switch": {
       "power": {
         "name": "Power"
+      }
+    }
+  },
+  "issues": {
+    "ca_certificate_unreadable": {
+      "title": "LabTether can't read its CA certificate",
+      "fix_flow": {
+        "step": {
+          "certificate": {
+            "title": "LabTether can't read its CA certificate",
+            "description": "{name} is not connected. Put the PEM file back, or enter its new path.",
+            "data": {
+              "ca_certificate": "CA certificate path"
+            },
+            "data_description": {
+              "ca_certificate": "Path inside Home Assistant, for example /config/labtether-ca.pem"
+            }
+          }
+        },
+        "error": {
+          "invalid_ca_certificate": "No valid PEM certificate at this path. Enter the full path of a PEM file inside Home Assistant."
+        },
+        "abort": {
+          "hub_removed": "This hub is no longer set up."
+        }
+      }
+    }
+  },
+  "services": {
+    "run_action": {
+      "name": "Run action",
+      "description": "Starts or stops a VM or container through LabTether. Administrators only.",
+      "fields": {
+        "device_id": {
+          "name": "Device",
+          "description": "A VM or container that LabTether added. In YAML, asset_id with the LabTether device ID works too."
+        },
+        "action": {
+          "name": "Action",
+          "description": "Shut down asks the guest to shut down. On Proxmox, Stop VM and Stop LXC container force it off."
+        }
       }
     }
   }
