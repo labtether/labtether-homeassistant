@@ -62,6 +62,15 @@ the workspace "No AI Slop" rules in `../AGENTS.md`; keep the two in sync.
 
 Read user-facing text once against this list before you ship it.
 
+## Notes
+
+- `docs/development.md` says how to test and release. `addon/labtether/DOCS.md`
+  is for people who run the add-on. Change the page in the same commit as the
+  code.
+- Open work is in `TODO.md` in the workspace folder above this repo, not here.
+- What changed, why and what was checked goes into the commit message, not into
+  a report in this repo.
+
 ## Boundaries
 
 - Run VMs, Docker stacks, simulator QA, installed-agent tests and long suites
@@ -89,8 +98,7 @@ Read user-facing text once against this list before you ship it.
 - Hard limit: 500 code lines per handwritten file (source, tests, scripts,
   executable CI/build/config), counted by pinned `cloc 2.10`. Run
   `python3 scripts/ci/check-line-limit.py` here. Split by responsibility; do
-  not minify, number chunks or move code into data. Existing violations stay
-  open until the checker passes.
+  not minify, number chunks or move code into data.
 - Add or keep a test only when it catches a real fault or guards a user
   promise, and name that risk. Skip getter-only, duplicate and
   implementation-mirror tests. Docs-only edits need path, link, diff and

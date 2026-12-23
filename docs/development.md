@@ -74,3 +74,8 @@ release workflow builds from `ghcr.io/labtether/labtether:<tag>`. The tag must
 look like `v2.0.0` and match the `version` in
 `custom_components/labtether/manifest.json` and `addon/labtether/config.json`;
 the workflow stops before building anything otherwise.
+
+## Older documents
+
+The QA report of July 2026 was removed on 2026-12-24. Read it with
+`git show e6cf82b:docs/qa/2026-07-15-home-assistant-full-qa.md`.
