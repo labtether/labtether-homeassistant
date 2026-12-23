@@ -9,7 +9,8 @@
 3. Download the CA certificate from
    `https://<home-assistant-host>:8443/api/v1/ca.crt` and trust it on this
    computer. The browser shows a certificate warning until you do.
-4. Open **Open Web UI** and sign in as `admin` with the owner password.
+4. Click **Open Web UI** (or open `https://<home-assistant-host>:8443`) and
+   sign in as `admin` with the owner password.
 
 To add this add-on repository, go to **Settings > Apps > App store**
 (**Settings > Add-ons > Add-on Store** before Home Assistant 2026.2) and add
@@ -18,72 +19,76 @@ The branch suffix selects the published add-on repository layout.
 
 ## Web console
 
-The web console is at `https://<home-assistant-host>:3000`. **Open Web UI**
-opens the same address.
+The Hub serves the web console, API and agent connections on the same port:
+`https://<home-assistant-host>:8443`. **Open Web UI** opens that address.
+Port `3000` is no longer used.
 
-The console uses the Hub's own certificate, the same one served on port 8443.
-That certificate names the add-on's own container addresses, plus the host in
-**External URL**. Sign-in needs HTTPS, so keep **TLS mode** on `auto` unless you
-put your own HTTPS proxy in front of port 3000. That proxy must send
-`X-Forwarded-Proto` and the browser's `Host` (or `X-Forwarded-Host`).
+The Hub requires TLS 1.3 with post-quantum key exchange (`X25519MLKEM768`), so
+use Chrome or Edge 131+, Firefox 132+ or Safari 26+. Keep **TLS mode** on
+`auto` unless you run your own HTTPS reverse proxy in front of port `8080`
+and set **External URL** to the proxy's `https://` address.
 
-The add-on includes the agent installers from the matching Hub release, so you
-can add devices from the console. Agents on other machines check the Hub's
-certificate against the address they connect to, so set **External URL** before
-you add devices.
-
-For the LabTether integration on the same Home Assistant, use the same address
-as the hub URL and the CA file as the CA path.
+Agents on other machines check the Hub's certificate against the address they
+connect to, so set **External URL** before you add devices. For the LabTether
+integration on the same Home Assistant, use the same address as the hub URL
+and the CA file as the CA path.
 
 ## Configuration
 
 - **External URL** (`external_url`): the address other machines use to reach the
   Hub: `https://`, a host and an optional port, no path. The Hub adds that host
-  to its certificate and offers this address in **Add device**. With **TLS
-  mode** on `auto`, the Hub also names `https://<that host>:3000` as its console
-  address, which the LabTether integration's **Visit** link opens. Leave it
-  empty and browsers and agents on other machines refuse the Hub's certificate,
-  even after you trust its certificate authority.
+  to its certificate and uses it in notification links and **Add device**.
+  Leave it empty and browsers and agents on other machines refuse the Hub's
+  certificate, even after you trust its certificate authority.
 - **Owner password** (`labtether_admin_password`): at first start the add-on
   creates the owner account with the user name `admin` and this password. Leave
-  it empty to use the one-time owner setup screen with a **Setup token**.
+  it empty to create the owner account on the browser setup screen with the
+  **Owner API token**.
 - **TLS mode** (`tls_mode`): `auto` (default) or `disabled`.
-  - `auto`: the Hub creates its own certificate authority and serves HTTPS on
-    port 8443.
-  - `disabled`: the Hub serves plain HTTP on port 8080 only, and the console
-    plain HTTP on port 3000, for use behind your own HTTPS proxy. Port 8080 is
-    not published by default; map it under **Network**. **Open Web UI** works
-    only with `auto`.
-- **Database URL** (`database_url`): connection string for your own PostgreSQL.
-  Leave it empty to use the PostgreSQL 18 inside the add-on.
-  An existing PostgreSQL 16 database is upgraded in place at the first start.
-  Before you update, take an add-on backup and keep free space of at least 1.2
-  times the database size plus 64 MiB. The temporary copy of the old database is
-  removed once PostgreSQL 18 serves the `labtether` database.
-- **Encryption key** (`encryption_key`): base64 key that decodes to 32 bytes. Can
-  stay empty when **Create missing credentials** is on.
-- **Owner API token** (`labtether_owner_token`): API token for the owner account.
-  Can stay empty when **Create missing credentials** is on.
-- **Setup token** (`labtether_setup_token`): one-time token for the owner setup
-  screen.
-- **Create missing credentials** (`auto_generate_credentials`): creates a missing
-  owner API token, encryption key or setup token at start. Home Assistant shows
+  - `auto`: the Hub creates its own certificate authority and serves the web
+    console, API and agent connections over HTTPS on port `8443`.
+  - `disabled`: the Hub serves plain HTTP on port `8080` for use behind your
+    own HTTPS proxy. Port `8080` is not published by default; map it under
+    **Network** and set **External URL** to the proxy's `https://` address.
+    **Open Web UI** works only with `auto`.
+- **Database URL** (`database_url`): connection string for your own PostgreSQL
+  database. Leave it empty to use the bundled PostgreSQL 19 in `/data/postgres`.
+  Existing PostgreSQL 16 and 18 data directories upgrade in place via
+  `pg_upgrade` on first start. Keep free space on `/data` equal to at least
+  `1.2x` the database size plus `64 MiB`, and take a Home Assistant add-on
+  backup before upgrading. The temporary backup at `/data/postgres-pre-19-backup`
+  is removed once PostgreSQL 19 starts and serves the `labtether` database.
+- **Encryption key** (`encryption_key`): base64 key that decodes to 32 bytes.
+  The Hub encrypts stored device credentials, webhook secrets and two-factor
+  keys with it. Keep a copy.
+- **Owner API token** (`labtether_owner_token`): Hub API token used by the
+  first-run browser setup screen, CLI and Home Assistant integration. Leave it
+  empty to have one created at start when **Create missing credentials** is on.
+- **Create missing credentials** (`auto_generate_credentials`): creates a
+  missing owner API token or encryption key at start. Home Assistant shows
   none of them; add-on backups include them.
 
 ## Create the owner without an owner password
 
-Set a strong **Setup token** on the **Configuration** tab and restart the
-add-on, then enter that token on the setup screen. This works before or after
-the first start, as long as no owner exists yet. Remove the option after owner
-setup. A token works once; restarting the add-on does not bring it back.
+Set a strong **Owner API token** on the **Configuration** tab, leave
+**Owner password** empty, and start the add-on. Open **Open Web UI** and
+enter that token on the first-run setup screen to choose the owner user name
+and password.
 
-A token the add-on created by itself can't be read: it is not in the log, and
-Home Assistant does not show the add-on's `/data` folder.
+An auto-generated token is never printed in logs, and Home Assistant does not
+show `/data/labtether-addon-root/generated-credentials.txt`. Set either
+**Owner password** or **Owner API token** on the **Configuration** tab before
+signing in.
 
-If the token was used but the database has no owner account, for example after
-you point **Database URL** at a new empty database, the add-on issues a new
-setup token when it starts. Set your own as above to use it. With **Create
-missing credentials** off, set a new **Setup token** instead.
+## Upgrading from LabTether 2.0
+
+Take a Home Assistant add-on backup before upgrading. When using the bundled
+local database, the add-on upgrades PostgreSQL 16 or 18 to PostgreSQL 19 and
+moves an existing LabTether 2.0 database into v3 with `labtether-hub-rs
+import-v2`, keeping an untouched copy in the local `labtether_v2_backup`
+database. If `database_url` points at an external 2.0 database, the add-on
+stops without changing it so you can run `import-v2` into an empty v3 database
+first.
 
 ## Backups
 
@@ -93,10 +98,10 @@ offline for the length of the backup.
 
 An add-on backup holds everything needed to restore the Hub:
 
-- the database, including the device credentials the Hub stores encrypted;
+- the database, including encrypted device credentials and recordings;
 - the encryption key and owner token (`/data/labtether-addon-root/`);
 - the Hub's certificate authority and private keys (`/data/certs`);
-- session recordings and the agent download cache.
+- Hub backups and cached signed agent releases.
 
 Anyone with the backup file can read all of it. Keep backup encryption turned
 on in Home Assistant and store backup files as carefully as passwords. With a
@@ -104,15 +109,15 @@ on in Home Assistant and store backup files as carefully as passwords. With a
 
 ## Networking
 
-Default exposed ports:
+Default exposed port:
 
-- `3000/tcp`: web console (HTTPS)
-- `8443/tcp`: Hub API and agent connections (HTTPS)
+- `8443/tcp`: web console, Hub API and agent connections (HTTPS)
 
-The internal HTTP redirect listener on port `8080` is not published by default.
+Port `8080/tcp` (plain HTTP when `tls_mode` is `disabled`) is not published by
+default.
 
 ## Notes
 
-This add-on runs the LabTether Hub and its web console. For LabTether devices,
-sensors and power switches in Home Assistant, install the LabTether integration
-from this repository's `custom_components/labtether` folder.
+This add-on runs the LabTether Hub and its embedded web console. For LabTether
+devices, sensors and power switches in Home Assistant, install the LabTether
+integration from this repository's `custom_components/labtether` folder.

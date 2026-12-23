@@ -2,12 +2,17 @@
 
 ## Unreleased
 
+- Runs the v3 Rust Hub (`labtether-hub-rs`) with the embedded web console on
+  port `8443` over post-quantum TLS 1.3. **Open Web UI** now opens port `8443`,
+  and the separate Node/Next.js console on port `3000` is removed.
+- Switches the add-on base image to Debian Trixie with bundled PostgreSQL 19
+  and in-place upgrades from PostgreSQL 16 and 18 clusters.
+- Automatically moves local LabTether 2.0 databases into v3 with
+  `labtether-hub-rs import-v2`, keeping an untouched copy in
+  `labtether_v2_backup`.
 - The **Configuration** tab starts with **External URL** and **Owner password**.
-  Passwords, tokens, the encryption key and the database URL are hidden. Your
-  saved options do not change.
+  Passwords, tokens, the encryption key and the database URL are hidden.
 - **Documentation** opens with the four steps to a working console.
-- **Open Web UI** shows "LabTether is starting" and reloads until the console
-  answers. It showed "Bad Gateway".
 
 ## 2.0.1
 

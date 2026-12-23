@@ -278,16 +278,21 @@ class LabTetherApiClient:
         await self._async_read_hub_identity()
 
     async def async_get_console_url(self) -> str | None:
-        """Return the web console address the Hub names on its public root.
+        """Return the web console address for the Hub device's Visit link.
 
-        The API origin answers with JSON only, so the hub device links here.
-        Returns None when the Hub is unreachable or names no usable address.
+        A v2 Hub names its separate console on its public root. A v3 Hub serves
+        the browser console on the Hub's own address.
         """
         try:
             data = await self._async_read_hub_identity()
         except LabTetherApiError:
             return None
-        return console_url_or_none(data.get("console_url"))
+        console_url = console_url_or_none(data.get("console_url"))
+        if console_url is not None:
+            return console_url
+        if self._api_version == "v3":
+            return console_url_or_none(self._host)
+        return None
 
     async def async_get_setup_preview(self) -> dict[str, Any]:
         """Return a setup preview summary."""

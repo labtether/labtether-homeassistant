@@ -66,19 +66,32 @@ async def test_identity_probe_sets_api_version_for_v3_and_legacy_v2():
     assert await client.async_get_console_url() is None
     assert client.api_version == "v2"
 
+    # A v3 Hub embeds the browser console on its own address and sends no console_url field.
+    v3_embedded_client = _client()
+    v3_embedded_client._session.request = MagicMock(
+        return_value=_mock_response(
+            {"service": "labtether-hub", "name": "LabTether Hub", "version": "3.0.0"}
+        )
+    )
+    assert (
+        await v3_embedded_client.async_get_console_url()
+        == "https://hub.example.test:8443"
+    )
+    assert v3_embedded_client.api_version == "v3"
+
     v3_console_client = _client()
     v3_console_client._session.request = MagicMock(
         return_value=_mock_response(
             {
                 "service": "labtether-hub",
                 "api_version": "v3",
-                "console_url": "https://hub.example.test:8443",
+                "console_url": "https://console.example.test:8443",
             }
         )
     )
     assert (
         await v3_console_client.async_get_console_url()
-        == "https://hub.example.test:8443"
+        == "https://console.example.test:8443"
     )
     assert v3_console_client.api_version == "v3"
 
