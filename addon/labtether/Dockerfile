@@ -1,5 +1,5 @@
 # hadolint global ignore=DL3002
-ARG BUILD_FROM=ghcr.io/home-assistant/amd64-base:3.24@sha256:20d9028d56eaa3dd3013f6e0a7957b4911e4c71e14f85d1f609bba4fe429e84a
+ARG BUILD_FROM=ghcr.io/home-assistant/amd64-base-debian:trixie@sha256:497e3f084a1f7746fee6058b5d9d1bed6b5b375aed187423302b4c08141ab599
 # `scratch` is an intentionally non-runnable sentinel. Release and local builds
 # must provide a versioned, registry-resolved digest through
 # --build-arg HUB_IMAGE=...@sha256:; the validator rejects this default.
@@ -10,7 +10,7 @@ ARG HUB_IMAGE=scratch
 FROM --platform=$BUILDPLATFORM ${BUILD_FROM} AS reference-validator
 ARG BUILD_FROM
 ARG HUB_IMAGE
-SHELL ["/bin/ash", "-eo", "pipefail", "-c"]
+SHELL ["/bin/bash", "-eo", "pipefail", "-c"]
 RUN printf '%s\n%s\n' "${BUILD_FROM}" "${HUB_IMAGE}" \
   | grep -Eq '^.+@sha256:[0-9a-f]{64}$' \
   && test "$(printf '%s\n%s\n' "${BUILD_FROM}" "${HUB_IMAGE}" \
@@ -23,50 +23,56 @@ FROM ${BUILD_FROM}
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-# Bundle PostgreSQL 18 as the active server alongside PostgreSQL 16 so existing
-# /data/postgres PG 16 clusters upgrade in-place via pg_upgrade (step 1 of the
-# PG 16 -> 18 -> 19 path aligned with Alpine 3.24 and 3.25 overlap).
-RUN apk add --no-cache \
-  bash=5.3.9-r1 \
-  c-ares=1.34.9-r0 \
-  ca-certificates=20261020-r0 \
-  jq=1.8.2-r0 \
-  libatomic=15.2.0-r5 \
-  libcrypto3=3.5.10-r0 \
-  libssl3=3.5.10-r0 \
-  libstdc++=15.2.0-r5 \
-  postgresql16=16.16-r0 \
-  postgresql16-client=16.16-r0 \
-  postgresql18=18.7-r0 \
-  postgresql18-client=18.7-r0 \
-  su-exec=0.3-r0 \
-  && test -x /usr/libexec/postgresql16/postgres \
-  && test -x /usr/libexec/postgresql18/postgres \
-  && test -x /usr/libexec/postgresql18/pg_upgrade \
-  && addgroup -S -g 10001 labtether \
-  && adduser -S -D -H -u 10001 -G labtether -h /home/labtether -s /sbin/nologin labtether \
+# Bundle PostgreSQL 19 as the active server alongside PostgreSQL 16 and 18 so
+# existing /data/postgres clusters upgrade in place via pg_upgrade.
+# PGDG signing key fingerprint: B97B 0AFC AA1A 47F0 44F2 44A0 7FCC 7D46 ACCC 4CF8
+RUN export DEBIAN_FRONTEND=noninteractive \
+  && apt-get update \
+  && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    gnupg \
+  && curl -fsSL --proto '=https' --tlsv1.2 \
+    https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+    -o /tmp/pgdg.asc \
+  && printf '%s  /tmp/pgdg.asc\n' \
+    '0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76' \
+    | sha256sum --check - \
+  && gpg --dearmor -o /usr/share/keyrings/pgdg.gpg /tmp/pgdg.asc \
+  && rm -f /tmp/pgdg.asc \
+  && printf 'deb [signed-by=/usr/share/keyrings/pgdg.gpg] https://apt.postgresql.org/pub/repos/apt trixie-pgdg main\n' \
+    > /etc/apt/sources.list.d/pgdg.list \
+  && mkdir -p /etc/postgresql-common/createcluster.d \
+  && printf 'create_main_cluster = false\n' \
+    > /etc/postgresql-common/createcluster.d/no-main.conf \
+  && apt-get update \
+  && apt-get install -y --no-install-recommends \
+    postgresql-16=16.16-1.pgdg13+1 \
+    postgresql-client-16=16.16-1.pgdg13+1 \
+    postgresql-18=18.7-1.pgdg13+5 \
+    postgresql-client-18=18.7-1.pgdg13+5 \
+    postgresql-19=19.0-2.pgdg13+1 \
+    postgresql-client-19=19.0-2.pgdg13+1 \
+  && apt-get purge -y --auto-remove gnupg \
+  && rm -rf /var/lib/apt/lists/* /tmp/pgdg.asc \
+  && test -x /usr/lib/postgresql/16/bin/postgres \
+  && test -x /usr/lib/postgresql/18/bin/postgres \
+  && test -x /usr/lib/postgresql/19/bin/postgres \
+  && test -x /usr/lib/postgresql/19/bin/pg_upgrade \
+  && groupadd --system --gid 10001 labtether \
+  && useradd --system --uid 10001 --gid 10001 --no-create-home \
+    --home-dir /home/labtether --shell /sbin/nologin labtether \
   && install -d -m 0700 -o labtether -g labtether /home/labtether \
   && rm -f /usr/bin/tempio
 
-COPY --from=hub /usr/local/bin/labtether /usr/local/bin/labtether
-# The web console holds the owner setup screen. Both images use Alpine 3.24, so
-# the Hub image's Node binary runs here with libstdc++ and libatomic added above. Code
-# stays root-owned; the console may write only its Next.js cache.
-COPY --from=hub /usr/local/bin/node /usr/local/bin/node
-COPY --from=hub --chown=root:root /app/console/ /app/console/
-# Agent installers are baked into the Hub release image; the Hub no longer
-# downloads them at runtime.
-COPY --from=hub --chown=root:root /opt/labtether/agents/ /opt/labtether/agents/
+# The v3 Rust Hub embeds the GPUI browser console and serves it alongside the
+# API and agent connections on port 8443 (or port 8080 when tls_mode=disabled).
+COPY --from=hub --chmod=0755 /usr/local/bin/labtether-hub-rs /usr/local/bin/labtether-hub-rs
 COPY addon/labtether/run.sh /run.sh
 COPY addon/labtether/lib/ /usr/local/lib/labtether-addon/
 COPY addon/labtether/rootfs/ /
 COPY --from=reference-validator /immutable-inputs-verified /immutable-inputs-verified
 RUN chmod +x /run.sh \
-    /etc/s6-overlay/s6-rc.d/console/run \
-    /etc/s6-overlay/s6-rc.d/console-front/run \
-  && install -d -m 0700 -o labtether -g labtether /app/console/.next/cache \
-  && /usr/local/bin/node --version >/dev/null \
-  && test -f /app/console/server.js \
+  && test -x /usr/local/bin/labtether-hub-rs \
   && rm -f /immutable-inputs-verified
 
 # The entrypoint needs root only to prepare mounted volumes and start the local

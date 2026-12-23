@@ -39,6 +39,7 @@ write_state_json() {
 
 migrate_legacy_state() {
   local legacy_json
+  local hub_uid hub_gid
 
   if [[ -f "${STATE_JSON_FILE}" ]]; then
     return
@@ -51,13 +52,17 @@ migrate_legacy_state() {
     fail "refusing unsafe legacy runtime state file ${LEGACY_STATE_ENV_FILE}"
   fi
 
+  hub_uid="$(id -u "${HUB_USER}")"
+  hub_gid="$(id -g "${HUB_GROUP}")"
+
   # Older releases persisted Bash-escaped assignments. Execute that legacy
   # syntax only as the already-exposed Hub user, then cross back to root through
   # one strictly validated JSON document containing the four supported fields.
   # The quoted scripts expand only after the UID drop.
   # shellcheck disable=SC2016
   if ! legacy_json="$(
-    su-exec "${HUB_USER}:${HUB_GROUP}" /usr/bin/env -i PATH=/usr/bin:/bin \
+    setpriv --reuid="${hub_uid}" --regid="${hub_gid}" --clear-groups -- \
+      /usr/bin/env -i PATH=/usr/bin:/bin \
       /bin/bash --noprofile --norc -c '
         set -Eeuo pipefail
         # shellcheck disable=SC1090

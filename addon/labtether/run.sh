@@ -7,26 +7,18 @@ readonly ROOT_STATE_DIR="/data/labtether-addon-root"
 readonly LEGACY_STATE_ENV_FILE="${STATE_DIR}/runtime.env"
 readonly STATE_JSON_FILE="${ROOT_STATE_DIR}/runtime.json"
 readonly GENERATED_FILE="${ROOT_STATE_DIR}/generated-credentials.txt"
-readonly SETUP_TOKEN_FILE="${STATE_DIR}/setup-token"
-readonly LEGACY_SETUP_TOKEN_OPTION_MARKER_FILE="${STATE_DIR}/setup-token-option.sha256"
-readonly LEGACY_SETUP_TOKEN_ISSUED_MARKER_FILE="${STATE_DIR}/setup-token-issued.sha256"
-readonly SETUP_TOKEN_OPTION_MARKER_FILE="${ROOT_STATE_DIR}/setup-token-option.sha256"
-readonly SETUP_TOKEN_ISSUED_MARKER_FILE="${ROOT_STATE_DIR}/setup-token-issued.sha256"
 readonly HUB_USER="labtether"
 readonly HUB_GROUP="labtether"
-readonly HUB_INSTALL_DIR="/data/install"
 readonly HUB_CERTS_DIR="/data/certs"
-readonly HUB_AGENT_CACHE_DIR="/data/agents"
-readonly HUB_RECORDINGS_DIR="/data/recordings"
+readonly HUB_AGENT_RELEASE_DIR="/data/agent-release"
+readonly HUB_BACKUPS_DIR="/data/backups"
 readonly HUB_RUNTIME_DIR="/run/labtether"
 readonly HUB_CA_SHARE_DIR="/ca"
 readonly HUB_HOME_DIR="/home/labtether"
 readonly POSTGRES_RUNTIME_DIR="/run/postgresql"
 readonly LOCAL_DATABASE_URL="postgres://labtether@127.0.0.1:5432/labtether?sslmode=disable"
 
-# Preserve process-level configuration before loading the add-on's legacy
-# runtime.env file. Older releases persisted generated admin/setup secrets in
-# that file; those values must not silently come back after one-time setup.
+# Preserve process-level configuration before loading legacy runtime state.
 readonly PROCESS_ADMIN_PASSWORD="${LABTETHER_ADMIN_PASSWORD:-}"
 readonly PROCESS_DATABASE_URL="${DATABASE_URL:-}"
 
@@ -43,6 +35,8 @@ fail() {
 source /usr/local/lib/labtether-addon/runtime-state.sh
 # shellcheck source=addon/labtether/lib/postgres.sh
 source /usr/local/lib/labtether-addon/postgres.sh
+# shellcheck source=addon/labtether/lib/migrate-v2.sh
+source /usr/local/lib/labtether-addon/migrate-v2.sh
 
 if [[ "$(id -u)" != "0" ]]; then
   fail "the add-on bootstrap must start as root so it can prepare mounted volumes"
@@ -93,27 +87,17 @@ prepare_state_secrets() {
 
   prepare_owned_tree "${STATE_DIR}" 0700
   prepare_root_tree "${ROOT_STATE_DIR}" 0700
-  for path in \
-    "${LEGACY_STATE_ENV_FILE}" \
-    "${LEGACY_SETUP_TOKEN_OPTION_MARKER_FILE}" \
-    "${LEGACY_SETUP_TOKEN_ISSUED_MARKER_FILE}" \
-    "${SETUP_TOKEN_FILE}"; do
-    if [[ -L "${path}" ]]; then
-      fail "refusing symlinked state file ${path}"
+  if [[ -L "${LEGACY_STATE_ENV_FILE}" ]]; then
+    fail "refusing symlinked state file ${LEGACY_STATE_ENV_FILE}"
+  fi
+  if [[ -e "${LEGACY_STATE_ENV_FILE}" ]]; then
+    if [[ ! -f "${LEGACY_STATE_ENV_FILE}" ]]; then
+      fail "state path ${LEGACY_STATE_ENV_FILE} must be a regular file"
     fi
-    if [[ -e "${path}" ]]; then
-      if [[ ! -f "${path}" ]]; then
-        fail "state path ${path} must be a regular file"
-      fi
-      chown "${HUB_USER}:${HUB_GROUP}" "${path}"
-      chmod 600 "${path}"
-    fi
-  done
-  for path in \
-    "${STATE_JSON_FILE}" \
-    "${GENERATED_FILE}" \
-    "${SETUP_TOKEN_OPTION_MARKER_FILE}" \
-    "${SETUP_TOKEN_ISSUED_MARKER_FILE}"; do
+    chown "${HUB_USER}:${HUB_GROUP}" "${LEGACY_STATE_ENV_FILE}"
+    chmod 600 "${LEGACY_STATE_ENV_FILE}"
+  fi
+  for path in "${STATE_JSON_FILE}" "${GENERATED_FILE}"; do
     if [[ -L "${path}" ]]; then
       fail "refusing symlinked state file ${path}"
     fi
@@ -127,15 +111,28 @@ prepare_state_secrets() {
   done
 }
 
+cleanup_obsolete_v2_setup_files() {
+  local path
+  for path in \
+    "${STATE_DIR}/setup-token" \
+    "${STATE_DIR}/setup-token-option.sha256" \
+    "${STATE_DIR}/setup-token-issued.sha256" \
+    "${ROOT_STATE_DIR}/setup-token-option.sha256" \
+    "${ROOT_STATE_DIR}/setup-token-issued.sha256"; do
+    if [[ -f "${path}" && ! -L "${path}" ]]; then
+      rm -f -- "${path}"
+    fi
+  done
+}
+
 prepare_hub_runtime() {
   # Keep the volume root owned by root and non-listable. The hub receives only
   # the narrowly scoped subdirectories it must mutate; postgres keeps its own
   # independently owned data tree.
   prepare_state_secrets
-  prepare_owned_tree "${HUB_INSTALL_DIR}" 0700
   prepare_owned_tree "${HUB_CERTS_DIR}" 0700
-  prepare_owned_tree "${HUB_AGENT_CACHE_DIR}" 0750
-  prepare_owned_tree "${HUB_RECORDINGS_DIR}" 0700
+  prepare_owned_tree "${HUB_AGENT_RELEASE_DIR}" 0700
+  prepare_owned_tree "${HUB_BACKUPS_DIR}" 0700
   prepare_owned_tree "${HUB_RUNTIME_DIR}" 0700
   prepare_owned_tree "${HUB_CA_SHARE_DIR}" 0750
   prepare_owned_tree "${HUB_HOME_DIR}" 0700
@@ -229,78 +226,6 @@ require_or_generate() {
   printf -v "${output_variable}" '%s' "${value}"
 }
 
-write_secret_file() {
-  local path="$1"
-  local value="$2"
-  local parent
-  local tmp
-
-  if [[ -L "${path}" ]]; then
-    fail "refusing to replace symlinked secret file ${path}"
-  fi
-  umask 077
-  parent="$(dirname "${path}")"
-  tmp="$(mktemp "${parent}/.secret.XXXXXX")"
-  printf '%s\n' "${value}" > "${tmp}"
-  chmod 600 "${tmp}"
-  mv "${tmp}" "${path}"
-}
-
-migrate_legacy_setup_markers() {
-  local legacy_path
-  local root_path
-  local value
-
-  while IFS='|' read -r legacy_path root_path; do
-    if [[ ! -e "${legacy_path}" ]]; then
-      continue
-    fi
-    if [[ -L "${legacy_path}" ]] || [[ ! -f "${legacy_path}" ]]; then
-      fail "refusing unsafe legacy setup-token marker ${legacy_path}"
-    fi
-    value="$(tr -d ' \r\n' < "${legacy_path}")"
-    if [[ ! "${value}" =~ ^[0-9a-f]{64}$ ]]; then
-      fail "refusing invalid legacy setup-token marker ${legacy_path}"
-    fi
-    if [[ ! -e "${root_path}" ]]; then
-      write_secret_file "${root_path}" "${value}"
-    fi
-    rm -f -- "${legacy_path}"
-  done <<EOF
-${LEGACY_SETUP_TOKEN_OPTION_MARKER_FILE}|${SETUP_TOKEN_OPTION_MARKER_FILE}
-${LEGACY_SETUP_TOKEN_ISSUED_MARKER_FILE}|${SETUP_TOKEN_ISSUED_MARKER_FILE}
-EOF
-}
-
-validate_setup_token() {
-  local value="$1"
-
-  if [[ -z "${value}" ]] || (( ${#value} > 512 )); then
-    fail "LABTETHER_SETUP_TOKEN must contain between 1 and 512 characters"
-  fi
-  if [[ "${value}" == *$'\n'* ]] || [[ "${value}" == *$'\r'* ]]; then
-    fail "LABTETHER_SETUP_TOKEN must not contain line breaks"
-  fi
-}
-
-# Succeeds only when the database answers and holds no Hub user. A database the
-# Hub has not set up yet has no users table. Any other answer, including a
-# connection error, leaves the setup-token state unchanged.
-database_has_no_owner() {
-  local answer
-  local psql_args=(--no-psqlrc --no-password --tuples-only --no-align --dbname="${DATABASE_URL}")
-
-  answer="$(PGCONNECT_TIMEOUT=10 psql "${psql_args[@]}" \
-    --command="SELECT to_regclass('users') IS NULL" 2>/dev/null)" || return 1
-  if [[ "${answer}" == "t" ]]; then
-    return 0
-  fi
-  [[ "${answer}" == "f" ]] || return 1
-  answer="$(PGCONNECT_TIMEOUT=10 psql "${psql_args[@]}" \
-    --command="SELECT NOT EXISTS (SELECT 1 FROM users)" 2>/dev/null)" || return 1
-  [[ "${answer}" == "t" ]]
-}
-
 write_generated_summary() {
   local tmp
 
@@ -323,7 +248,7 @@ write_generated_summary() {
   } > "${tmp}"
   chmod 600 "${tmp}"
   mv "${tmp}" "${GENERATED_FILE}"
-  log "generated credentials saved to ${GENERATED_FILE}"
+  log "generated credentials saved to ${GENERATED_FILE}; logs never show secret values"
 }
 
 cleanup() {
@@ -339,12 +264,11 @@ require_options_file
 prepare_state_secrets
 migrate_legacy_state
 load_state_json
-migrate_legacy_setup_markers
+cleanup_obsolete_v2_setup_files
 
 AUTO_GENERATE="$(read_option_bool "auto_generate_credentials" "true")"
 OWNER_TOKEN_OPT="$(read_option_string "labtether_owner_token")"
 ADMIN_PASSWORD_OPT="$(read_option_string "labtether_admin_password")"
-SETUP_TOKEN_OPT="$(read_option_string "labtether_setup_token")"
 ENCRYPTION_KEY_OPT="$(read_option_string "encryption_key")"
 DATABASE_URL_OPT="$(read_option_string "database_url")"
 TLS_MODE_OPT="$(read_option_string "tls_mode")"
@@ -355,76 +279,28 @@ GENERATED_KEYS=()
 require_or_generate "LABTETHER_OWNER_TOKEN" "${OWNER_TOKEN_OPT}" "${LABTETHER_OWNER_TOKEN:-}" "${AUTO_GENERATE}" generate_hex_token LABTETHER_OWNER_TOKEN
 require_or_generate "LABTETHER_ENCRYPTION_KEY" "${ENCRYPTION_KEY_OPT}" "${LABTETHER_ENCRYPTION_KEY:-}" "${AUTO_GENERATE}" generate_base64_key LABTETHER_ENCRYPTION_KEY
 
-# An absent admin password deliberately selects the one-time local setup flow.
-# Never restore the generated admin password used by older add-on releases.
+# An absent admin password leaves owner creation to the browser setup screen
+# (authenticated with LABTETHER_OWNER_TOKEN).
 LABTETHER_ADMIN_PASSWORD="${ADMIN_PASSWORD_OPT:-${PROCESS_ADMIN_PASSWORD}}"
 
-SETUP_TOKEN_GENERATED="false"
-SETUP_TOKEN_CONSUMED="false"
-if [[ -n "${LABTETHER_ADMIN_PASSWORD}" ]]; then
-  # A configured password bootstraps the owner directly, so a dormant setup
-  # token would only add secret material without enabling a useful flow.
-  rm -f "${SETUP_TOKEN_FILE}"
-else
-  SETUP_TOKEN_OPTION_HASH=""
-  SETUP_TOKEN_OPTION_MARKER=""
-  SETUP_TOKEN_ISSUED_MARKER=""
-  if [[ -n "${SETUP_TOKEN_OPT}" ]]; then
-    validate_setup_token "${SETUP_TOKEN_OPT}"
-    SETUP_TOKEN_OPTION_HASH="$(printf '%s' "${SETUP_TOKEN_OPT}" | sha256sum | awk '{print $1}')"
-  fi
-  if [[ -f "${SETUP_TOKEN_OPTION_MARKER_FILE}" && ! -L "${SETUP_TOKEN_OPTION_MARKER_FILE}" ]]; then
-    SETUP_TOKEN_OPTION_MARKER="$(tr -d ' \r\n' < "${SETUP_TOKEN_OPTION_MARKER_FILE}")"
-  fi
-  if [[ -f "${SETUP_TOKEN_ISSUED_MARKER_FILE}" && ! -L "${SETUP_TOKEN_ISSUED_MARKER_FILE}" ]]; then
-    SETUP_TOKEN_ISSUED_MARKER="$(tr -d ' \r\n' < "${SETUP_TOKEN_ISSUED_MARKER_FILE}")"
-  fi
-
-  if [[ -n "${SETUP_TOKEN_OPTION_HASH}" && "${SETUP_TOKEN_OPTION_HASH}" != "${SETUP_TOKEN_OPTION_MARKER}" ]]; then
-    # Stage a newly configured operator token once. The hash marker prevents a
-    # consumed token from being resurrected on every add-on restart.
-    LABTETHER_SETUP_TOKEN="${SETUP_TOKEN_OPT}"
-    write_secret_file "${SETUP_TOKEN_FILE}" "${LABTETHER_SETUP_TOKEN}"
-    write_secret_file "${SETUP_TOKEN_OPTION_MARKER_FILE}" "${SETUP_TOKEN_OPTION_HASH}"
-    write_secret_file "${SETUP_TOKEN_ISSUED_MARKER_FILE}" "${SETUP_TOKEN_OPTION_HASH}"
-  elif [[ -f "${SETUP_TOKEN_FILE}" && ! -L "${SETUP_TOKEN_FILE}" ]]; then
-    LABTETHER_SETUP_TOKEN="$(tr -d '\r\n' < "${SETUP_TOKEN_FILE}")"
-    validate_setup_token "${LABTETHER_SETUP_TOKEN}"
-    chmod 600 "${SETUP_TOKEN_FILE}"
-    if [[ -z "${SETUP_TOKEN_ISSUED_MARKER}" ]]; then
-      write_secret_file "${SETUP_TOKEN_ISSUED_MARKER_FILE}" \
-        "$(printf '%s' "${LABTETHER_SETUP_TOKEN}" | sha256sum | awk '{print $1}')"
-    fi
-    log "reusing pending first-run setup token at ${SETUP_TOKEN_FILE}"
-  elif [[ -n "${SETUP_TOKEN_ISSUED_MARKER}" || -n "${SETUP_TOKEN_OPTION_MARKER}" ]]; then
-    # The hub removes the token after the first owner transaction commits. The
-    # issued marker prevents a restart from silently creating a new bootstrap
-    # secret after that one-time credential has been consumed.
-    if [[ -z "${SETUP_TOKEN_ISSUED_MARKER}" ]]; then
-      write_secret_file "${SETUP_TOKEN_ISSUED_MARKER_FILE}" "${SETUP_TOKEN_OPTION_MARKER}"
-    fi
-    SETUP_TOKEN_CONSUMED="true"
-    log "first-run setup token was previously issued and is no longer pending"
-  else
-    if [[ "${AUTO_GENERATE}" != "true" ]]; then
-      fail "labtether_setup_token is required when no admin password is configured and auto_generate_credentials=false"
-    fi
-    LABTETHER_SETUP_TOKEN="$(generate_hex_token)"
-    write_secret_file "${SETUP_TOKEN_FILE}" "${LABTETHER_SETUP_TOKEN}"
-    write_secret_file "${SETUP_TOKEN_ISSUED_MARKER_FILE}" \
-      "$(printf '%s' "${LABTETHER_SETUP_TOKEN}" | sha256sum | awk '{print $1}')"
-    SETUP_TOKEN_GENERATED="true"
-  fi
+# Ensure base64 key decodes to 32 bytes before touching Postgres or starting Hub.
+if ! decoded_len=$(printf '%s' "${LABTETHER_ENCRYPTION_KEY}" | base64 -d 2>/dev/null | wc -c | tr -d ' '); then
+  fail "LABTETHER_ENCRYPTION_KEY must be valid base64"
+fi
+if [[ "${decoded_len}" != "32" ]]; then
+  fail "LABTETHER_ENCRYPTION_KEY must decode to 32 bytes"
 fi
 
 if [[ -n "${DATABASE_URL_OPT}" ]]; then
   DATABASE_URL="${DATABASE_URL_OPT}"
+  DATABASE_MODE="external"
   persist_state_value "DATABASE_URL" "${DATABASE_URL}"
-  persist_state_value "DATABASE_MODE" "external"
+  persist_state_value "DATABASE_MODE" "${DATABASE_MODE}"
 elif [[ -n "${PROCESS_DATABASE_URL}" ]]; then
   DATABASE_URL="${PROCESS_DATABASE_URL}"
+  DATABASE_MODE="external"
   persist_state_value "DATABASE_URL" "${DATABASE_URL}"
-  persist_state_value "DATABASE_MODE" "external"
+  persist_state_value "DATABASE_MODE" "${DATABASE_MODE}"
 else
   DATABASE_URL="${DATABASE_URL:-}"
 fi
@@ -434,96 +310,59 @@ if [[ -z "${DATABASE_URL_OPT}" && -z "${PROCESS_DATABASE_URL}" ]] \
     || [[ "${DATABASE_URL}" == "${LOCAL_DATABASE_URL}" ]]; }; then
   start_local_postgres
   DATABASE_URL="${LOCAL_DATABASE_URL}"
+  DATABASE_MODE="local"
   persist_state_value "DATABASE_URL" "${DATABASE_URL}"
-  persist_state_value "DATABASE_MODE" "local"
+  persist_state_value "DATABASE_MODE" "${DATABASE_MODE}"
 fi
 if [[ -z "${DATABASE_URL}" ]]; then
   fail "database_url resolved to an empty value"
-fi
-
-# The Hub cannot start without an owner account or a setup token. A used token
-# with no owner happens when database_url points at a new empty database.
-if [[ "${SETUP_TOKEN_CONSUMED}" == "true" ]] && database_has_no_owner; then
-  if [[ "${AUTO_GENERATE}" != "true" ]]; then
-    fail "the database has no owner account; set a new labtether_setup_token option"
-  fi
-  LABTETHER_SETUP_TOKEN="$(generate_hex_token)"
-  write_secret_file "${SETUP_TOKEN_FILE}" "${LABTETHER_SETUP_TOKEN}"
-  write_secret_file "${SETUP_TOKEN_ISSUED_MARKER_FILE}" \
-    "$(printf '%s' "${LABTETHER_SETUP_TOKEN}" | sha256sum | awk '{print $1}')"
-  SETUP_TOKEN_GENERATED="true"
-  log "the database has no owner account, so a new setup token was issued"
 fi
 
 if [[ -z "${TLS_MODE_OPT}" ]]; then
   TLS_MODE_OPT="auto"
 fi
 
-# Export runtime env expected by LabTether hub.
-export API_PORT=8080
+# Export runtime env expected by the v3 Rust Hub. Clear LABTETHER_LISTEN_ADDR so
+# LABTETHER_HTTPS_PORT (8443) and LABTETHER_HTTP_PORT (8080) pick the port.
+unset LABTETHER_LISTEN_ADDR || true
 export LABTETHER_HTTP_PORT=8080
 export LABTETHER_HTTPS_PORT=8443
 export LABTETHER_TLS_MODE="${TLS_MODE_OPT}"
-# The address other machines use to reach the Hub. The Hub names its host in
-# the certificate and offers it in Add device. Without it the certificate names
-# only the add-on's own container addresses.
+export LABTETHER_TLS_STRICT_PQ=true
+
 external_url_pattern='^https://[]A-Za-z0-9.:[-]+/?$'
 if [[ -n "${EXTERNAL_URL_OPT}" ]]; then
   if [[ "${EXTERNAL_URL_OPT}" =~ ${external_url_pattern} ]]; then
     export LABTETHER_EXTERNAL_URL="${EXTERNAL_URL_OPT%/}"
-    # The console is HTTPS on port 3000 of the same host. The Hub names this
-    # address on its root page, and the integration's Visit link opens it.
-    if [[ "${TLS_MODE_OPT}" != "disabled" ]]; then
-      external_authority="${LABTETHER_EXTERNAL_URL#https://}"
-      if [[ "${external_authority}" == \[* ]]; then
-        external_host="${external_authority%%]*}]"
-      else
-        external_host="${external_authority%%:*}"
-      fi
-      export LABTETHER_CONSOLE_URL="https://${external_host}:3000"
-    fi
   else
     log "external_url ignored: use https://host or https://host:port with no path"
   fi
 fi
+
 export LABTETHER_DATA_DIR=/data
-export LABTETHER_AGENT_CACHE_DIR="${HUB_AGENT_CACHE_DIR}"
-export LABTETHER_AGENT_DIR=/opt/labtether/agents
 export LABTETHER_CA_SHARE_DIR="${HUB_CA_SHARE_DIR}"
 export LABTETHER_ENV=production
 export LABTETHER_OWNER_TOKEN
 export LABTETHER_API_TOKEN="${LABTETHER_OWNER_TOKEN}"
-# The web console service reads this file to call the Hub API.
-export LABTETHER_API_TOKEN_FILE="${HUB_RUNTIME_DIR}/api-token"
-export LABTETHER_ADMIN_PASSWORD
 export LABTETHER_ENCRYPTION_KEY
 export DATABASE_URL
-if [[ -z "${LABTETHER_ADMIN_PASSWORD}" ]]; then
-  export LABTETHER_SETUP_TOKEN_FILE="${SETUP_TOKEN_FILE}"
+if [[ -n "${LABTETHER_ADMIN_PASSWORD}" ]]; then
+  export LABTETHER_ADMIN_PASSWORD
 else
-  unset LABTETHER_SETUP_TOKEN_FILE LABTETHER_SETUP_TOKEN || true
-fi
-
-# Ensure base64 key decodes to 32 bytes.
-if ! decoded_len=$(printf '%s' "${LABTETHER_ENCRYPTION_KEY}" | base64 -d 2>/dev/null | wc -c | tr -d ' '); then
-  fail "LABTETHER_ENCRYPTION_KEY must be valid base64"
-fi
-if [[ "${decoded_len}" != "32" ]]; then
-  fail "LABTETHER_ENCRYPTION_KEY must decode to 32 bytes"
+  unset LABTETHER_ADMIN_PASSWORD || true
 fi
 
 write_generated_summary
 prepare_hub_runtime
 stage_external_tls_files
+migrate_v2_database_if_needed
 
 export HOME="${HUB_HOME_DIR}"
 export TMPDIR="${HUB_RUNTIME_DIR}/tmp"
 
-if [[ "${SETUP_TOKEN_GENERATED}" == "true" ]]; then
-  log "created a one-time setup token for the console's owner setup screen; logs never show token values"
-  log "to choose the token, set labtether_setup_token on the add-on's Configuration tab and restart the add-on"
-fi
+hub_uid="$(id -u "${HUB_USER}")"
+hub_gid="$(id -g "${HUB_GROUP}")"
 
-log "starting LabTether hub as ${HUB_USER} (uid=$(id -u "${HUB_USER}"), tls_mode=${LABTETHER_TLS_MODE})"
+log "starting LabTether hub as ${HUB_USER} (uid=${hub_uid}, tls_mode=${LABTETHER_TLS_MODE})"
 cd /
-exec su-exec "${HUB_USER}:${HUB_GROUP}" /usr/local/bin/labtether
+exec setpriv --reuid="${hub_uid}" --regid="${hub_gid}" --clear-groups -- /usr/local/bin/labtether-hub-rs

@@ -151,10 +151,10 @@ to run the hub.
 In **Settings > Apps > App store** (**Settings > Add-ons > Add-on Store**
 before Home Assistant 2026.2), add
 `https://github.com/labtether/labtether-homeassistant#homeassistant-addon-repo`.
-The first-run setup token and database options are in
+The configuration and database options are in
 [`addon/labtether/DOCS.md`](addon/labtether/DOCS.md). The add-on runs the hub
-and its web console. Install the integration above if you also want LabTether
-entities.
+and its embedded web console on port `8443`. Install the integration above if
+you also want LabTether entities.
 
 ## Contributing
 

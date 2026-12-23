@@ -1,64 +1,62 @@
 # LabTether Home Assistant add-on
 
-This add-on runs the LabTether hub inside Home Assistant.
+This add-on runs the LabTether v3 Rust Hub inside Home Assistant.
 
 ## What it does
 
-- Starts the LabTether hub binary (`cmd/labtether`) inside the add-on container.
-- Serves the LabTether web console over HTTPS on port `3000`, including the
-  one-time owner setup screen.
-- Includes the agent installers from the matching Hub release.
+- Runs `/usr/local/bin/labtether-hub-rs` with the embedded GPUI web console on
+  HTTPS port `8443` (or plain HTTP port `8080` when `tls_mode` is `disabled`).
 - Supports either:
-  - external Postgres via `database_url`, or
-  - bundled local PostgreSQL 18 initialized in `/data/postgres` when `database_url` is empty (existing PostgreSQL 16 data directories upgrade automatically in place via `pg_upgrade`; keep `1.2x` database size plus `64 MiB` free on `/data`).
-- Keeps generated credentials under `/data/labtether-addon-root/` and only
-  the one-time setup token under `/data/labtether-addon/`.
+  - external PostgreSQL via `database_url`, or
+  - bundled local PostgreSQL 19 initialized in `/data/postgres` when
+    `database_url` is empty (existing PostgreSQL 16 and 18 clusters upgrade in
+    place via `pg_upgrade`; keep `1.2x` database size plus `64 MiB` free on
+    `/data`).
+- Moves an existing local LabTether 2.0 database into v3 via
+  `labtether-hub-rs import-v2`, preserving the 2.0 copy in
+  `labtether_v2_backup`.
+- Keeps generated credentials under `/data/labtether-addon-root/`.
 
 ## Options
 
-- `labtether_owner_token` (optional when `auto_generate_credentials=true`)
-- `labtether_admin_password` (optional; leave blank to use one-time owner setup)
-- `labtether_setup_token` (optional when `auto_generate_credentials=true`; used only by one-time owner setup)
-- `encryption_key` (optional when `auto_generate_credentials=true`; must decode to 32 bytes)
-- `database_url` (optional; leave empty for local Postgres)
+- `external_url` (optional; the `https://` address other machines use to reach the Hub)
+- `labtether_admin_password` (optional; creates `admin` at first start; leave blank to use the browser setup screen)
 - `tls_mode` (`auto`, `disabled`)
-- `external_url` (optional; the address other machines use to reach the Hub)
+- `database_url` (optional; leave empty for bundled PostgreSQL 19)
+- `encryption_key` (optional when `auto_generate_credentials=true`; must decode to 32 bytes)
+- `labtether_owner_token` (optional when `auto_generate_credentials=true`; used for first-run browser setup, CLI and HA integration)
 - `auto_generate_credentials` (`true` recommended for first install)
 
 ## Generated credentials
 
-When auto-generation is enabled and required values are missing, the add-on writes generated values to:
+When auto-generation is enabled and required values are missing, the add-on
+writes generated values to:
 
 - `/data/labtether-addon-root/generated-credentials.txt`
 
-Treat this file as sensitive.
-
-When no admin password is configured, the first-run setup token is kept in
-`/data/labtether-addon/setup-token` until the hub uses it. It is not copied
-into the state that root reads, and a token from the options is staged only
-once, so a used token cannot come back after a restart.
-
-The add-on never prints secret values in logs. To finish owner setup, set a
-strong `labtether_setup_token` option and restart the add-on (before or after
-the first start), then remove it after owner setup.
+Treat this file as sensitive. The add-on never prints secret values in logs.
+To sign in without reading `/data`, set `labtether_admin_password` (or set
+`labtether_owner_token` for the browser setup screen) on the add-on's
+**Configuration** tab.
 
 ## Runtime security
 
-The start script uses root only to set permissions on the mounted volumes and
-to start the optional local Postgres. The hub itself runs as the `labtether`
-user with UID/GID `10001`. The state that root reads is strict JSON in a
-root-owned directory; older shell state is migrated only as UID `10001`. The
-hub can write the one-time setup-token, install, certificate, agent-cache,
-recording, CA-share, and private runtime directories. The data-volume root remains root-owned, while
-local Postgres keeps separate ownership of `/data/postgres`.
+The start script runs as root only to set permissions on mounted volumes and
+to start the optional local PostgreSQL 19 server. The Hub itself runs as the
+`labtether` account (UID/GID `10001`) via `setpriv`. Root reads strict JSON
+under `/data/labtether-addon-root`; older `runtime.env` state is migrated once
+as UID `10001`. The Hub can write only its certificate, backup, agent-release,
+CA-share and private runtime directories. `/data` stays root-owned (`0711`),
+and `/data/postgres` stays owned by `postgres` (`0700`).
 
-Container base and hub image inputs must include an immutable `sha256` digest.
-The release workflow resolves the versioned hub image to its registry digest
+Container base and Hub image inputs must include an immutable `sha256` digest.
+The release workflow resolves the versioned Hub image to its registry digest
 and fails before building if it cannot obtain one.
 
 ## Notes
 
-- The web console and Hub API use the Hub's own certificate on ports `3000` and `8443`.
+- The web console, Hub API and agent connections all use port `8443` over
+  post-quantum TLS 1.3 (`X25519MLKEM768`). Port `3000` is removed.
 - For LabTether devices, sensors and power switches in Home Assistant, install
   the LabTether integration from this repository's
   `custom_components/labtether` folder.
