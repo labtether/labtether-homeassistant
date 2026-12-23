@@ -4,8 +4,8 @@ Home Assistant custom integration and add-on.
 
 ## Read first
 
-Codex (GPT-6 Astra) and Claude Code (Opus 5.5) both load this file. Edit
-`AGENTS.md` only; `CLAUDE.md` is a relative symlink to it.
+Claude Code (Opus 5.6), Gemini and Codex all load this file. Do
+not add a `CLAUDE.md`.
 
 This file covers routine work in this repo. The workspace guide,
 `../AGENTS.md` (from a worktree:
