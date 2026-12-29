@@ -176,7 +176,7 @@ docker run --rm --interactive --entrypoint /bin/sh --volume "${DATA_VOLUME}:/dat
 {
   "external_url": "",
   "labtether_admin_password": "",
-  "tls_mode": "auto",
+  "tls": true,
   "database_url": "",
   "encryption_key": "${ENCRYPTION_KEY}",
   "labtether_owner_token": "${OWNER_TOKEN}",
@@ -424,4 +424,49 @@ curl --disable --silent --show-error --fail --max-time 5 --noproxy '*' --max-red
   | jq --exit-status '.account_exists == true' >/dev/null
 SH
 
-echo "add-on container security test passed (hub uid=${hub_uid}, restart uid=${restart_hub_uid})"
+# Verify tls=false serves plain HTTP on port 8443 (matching [PROTO:tls]://[HOST]:[PORT:8443]/).
+docker exec "${CONTAINER_NAME}" sh -c '
+  jq ".tls = false" /data/options.json > /data/options.next
+  chmod 600 /data/options.next && mv /data/options.next /data/options.json
+'
+docker stop --time 20 "${CONTAINER_NAME}" >/dev/null
+docker rm -f "${CONTAINER_NAME}" >/dev/null
+docker run --detach \
+  --name "${CONTAINER_NAME}" \
+  --volume "${DATA_VOLUME}:/data" \
+  "${IMAGE_TAG}" >/dev/null
+http_hub_pid="$(wait_for_hub_pid "tls-disabled")"
+http_hub_uid="$(docker exec "${CONTAINER_NAME}" awk '/^Uid:/ { print $2; exit }' "/proc/${http_hub_pid}/status")"
+if [[ "${http_hub_uid}" != "10001" ]]; then
+  echo "tls-disabled hub process has unexpected uid ${http_hub_uid:-none}" >&2
+  exit 1
+fi
+http_ready=false
+for _ in $(seq 1 120); do
+  if docker exec --user 10001:10001 "${CONTAINER_NAME}" \
+    curl --disable --silent --fail --max-time 4 --noproxy '*' \
+    http://127.0.0.1:8443/healthz >/dev/null 2>&1; then
+    http_ready=true
+    break
+  fi
+  sleep 0.25
+done
+if [[ "${http_ready}" != "true" ]]; then
+  echo "hub plain HTTP listener on port 8443 did not become ready with tls=false" >&2
+  docker logs "${CONTAINER_NAME}" >&2
+  exit 1
+fi
+docker exec --user 10001:10001 "${CONTAINER_NAME}" bash -se -o pipefail <<'SH'
+curl --disable --silent --show-error --fail --max-time 5 --noproxy '*' \
+  http://127.0.0.1:8443/api/v1/discover \
+  | jq --exit-status '.name == "LabTether Hub" and .protocol_version == 3 and .tls_enabled == false' >/dev/null
+status="$(curl --disable --silent --max-time 5 --noproxy '*' \
+  --header 'Accept: text/html' --output /dev/null --write-out '%{http_code}' \
+  http://127.0.0.1:8443/)"
+if [[ "${status}" != "200" ]]; then
+  echo "plain HTTP console on port 8443 returned HTTP ${status}, expected 200" >&2
+  exit 1
+fi
+SH
+
+echo "add-on container security test passed (hub uid=${hub_uid}, restart uid=${restart_hub_uid}, http uid=${http_hub_uid})"

@@ -53,9 +53,10 @@ Copy `custom_components/labtether` into your Home Assistant
 1. Go to **Settings > Devices & Services > Add Integration** and search for
    **LabTether**.
 2. Enter your hub URL (for example `https://192.0.2.10:8443`) and an API key
-   made for this Home Assistant, with only the access it needs: the
-   `assets:read`, `metrics:read` and `alerts:read` scopes, plus `actions:exec`
-   if you use power switches or `labtether.run_action`.
+   made for this Home Assistant, with only the access it needs: `assets:read`
+   and `alerts:read` (plus `metrics:read` on Hub 2.x), and `assets:run`
+   (`actions:exec` on Hub 2.x) if you use power switches or
+   `labtether.run_action`.
 3. If your hub uses a private CA, copy its PEM file into the Home Assistant
    config folder first. Open **Certificate** and enter its path, for example
    `/config/labtether-ca.pem`. Certificate and hub-name checks stay on.
@@ -108,11 +109,12 @@ when you leave it empty. Give each hub its own name when you add more than one.
 | Disk usage | Sensor | Disk use in % (hosts, nodes, VMs and LXC containers; unavailable while offline) |
 | Power | Switch | Start and shut down (VMs and containers only, administrators only) |
 
-Power switches work for Proxmox VMs and LXC containers, TrueNAS VMs and Docker
-containers. Turning a Proxmox switch off asks the guest to shut down; a guest
-that ignores the request keeps running. Force stop stays a separate action in
-LabTether or through `labtether.run_action`. Only Home Assistant
-administrators can use power switches; automations can too.
+Power switches work for Proxmox VMs and LXC containers on Hub 3.0 (and also
+TrueNAS VMs and Docker containers on Hub 2.x). Turning a Proxmox switch off
+asks the guest to shut down; a guest that ignores the request keeps running.
+Force stop stays a separate action in LabTether or through
+`labtether.run_action`. Only Home Assistant administrators can use power
+switches; automations can too.
 
 A Docker host device has no usage sensors: the agent on that machine reports
 them for its own host device. New setups get entity IDs from these names, for
@@ -125,10 +127,12 @@ Runs an approved start or stop action from an automation you control. It is off
 by default and does not expose any other connector actions or parameters.
 
 In the automation editor, pick the device and the action. In YAML, use
-`vm.start` / `vm.stop` for VMs, `ct.start` / `ct.stop` for Proxmox
-containers, and `container.start` / `container.stop` for Docker containers.
-For Proxmox, `vm.shutdown` / `ct.shutdown` ask the guest to shut down, while
-`vm.stop` / `ct.stop` force it off.
+`vm.start` / `vm.shutdown` / `vm.stop` for Proxmox VMs and
+`ct.start` / `ct.shutdown` / `ct.stop` for Proxmox LXC containers. On Hub 2.x,
+TrueNAS VMs (`vm.start` / `vm.stop`) and Docker containers
+(`container.start` / `container.stop`) are also supported. For Proxmox,
+`vm.shutdown` / `ct.shutdown` ask the guest to shut down, while `vm.stop` /
+`ct.stop` force it off.
 
 ```yaml
 action: labtether.run_action

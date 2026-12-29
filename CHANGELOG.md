@@ -30,10 +30,13 @@ Add-on-only notes are also in [`addon/labtether/CHANGELOG.md`](addon/labtether/C
 - The device page shows the LabTether device ID next to the model. The hub
   device has a **Visit** link only when the hub names a web console.
 - CPU, memory and disk sensors for a device on a 3.0 hub appear once the hub has
-  measured a value. Starting a VM or container on a 3.0 hub says the hub can't
-  do it yet; it sent Wake-on-LAN, which does not start one.
-- A shutdown or restart that a 3.0 hub accepted but did not carry out is an
-  error, not a success.
+  measured a value.
+- Proxmox VMs and LXC containers on a 3.0 hub can be started, shut down and
+  stopped through power switches and `labtether.run_action`. Power switches on
+  a 3.0 hub are created only for devices the hub can start and stop.
+- Wake-on-LAN `dispatched` responses on a 3.0 hub succeed. A shutdown or
+  restart that a 3.0 hub accepted but did not carry out is an error, not a
+  success.
 - The integration has a diagnostics download, without the hub address, API key
   or device names.
 - Entity IDs, history, options and saved connections do not change.
@@ -43,8 +46,9 @@ Add-on-only notes are also in [`addon/labtether/CHANGELOG.md`](addon/labtether/C
 - The **Configuration** tab starts with **External URL** and **Owner password**,
   and hides passwords, tokens, the encryption key and the database URL.
 - **Documentation** opens with the four steps to a working console.
-- **Open Web UI** shows "LabTether is starting" and reloads until the console
-  answers. It showed "Bad Gateway".
+- Replaces `tls_mode` with the boolean `tls` option (on by default) and serves
+  plain HTTP on port `8443` when `tls` is off, so **Open Web UI** opens
+  `https://` when TLS is on and `http://` when TLS is off.
 
 ## 2.0.1
 

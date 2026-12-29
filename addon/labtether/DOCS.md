@@ -24,9 +24,9 @@ The Hub serves the web console, API and agent connections on the same port:
 Port `3000` is no longer used.
 
 The Hub requires TLS 1.3 with post-quantum key exchange (`X25519MLKEM768`), so
-use Chrome or Edge 131+, Firefox 132+ or Safari 26+. Keep **TLS mode** on
-`auto` unless you run your own HTTPS reverse proxy in front of port `8080`
-and set **External URL** to the proxy's `https://` address.
+use Chrome or Edge 131+, Firefox 132+ or Safari 26+. Keep **TLS** turned on
+unless you run your own HTTPS reverse proxy in front of port `8443` and set
+**External URL** to the proxy's `https://` address.
 
 Agents on other machines check the Hub's certificate against the address they
 connect to, so set **External URL** before you add devices. For the LabTether
@@ -44,13 +44,14 @@ and the CA file as the CA path.
   creates the owner account with the user name `admin` and this password. Leave
   it empty to create the owner account on the browser setup screen with the
   **Owner API token**.
-- **TLS mode** (`tls_mode`): `auto` (default) or `disabled`.
-  - `auto`: the Hub creates its own certificate authority and serves the web
-    console, API and agent connections over HTTPS on port `8443`.
-  - `disabled`: the Hub serves plain HTTP on port `8080` for use behind your
-    own HTTPS proxy. Port `8080` is not published by default; map it under
-    **Network** and set **External URL** to the proxy's `https://` address.
-    **Open Web UI** works only with `auto`.
+- **TLS** (`tls`): on (`true`, default) or off (`false`).
+  - On: the Hub creates its own certificate authority and serves the web
+    console, API and agent connections over HTTPS on port `8443`. **Open Web
+    UI** opens `https://`.
+  - Off: the Hub serves plain HTTP on port `8443` for use behind your own HTTPS
+    proxy. Set **External URL** to the proxy's `https://` address so browser
+    sign-in cookies work. **Open Web UI** opens `http://`. If you upgraded from
+    2.0 with `tls_mode` set to `disabled`, turn **TLS** off here.
 - **Database URL** (`database_url`): connection string for your own PostgreSQL
   database. Leave it empty to use the bundled PostgreSQL 19 in `/data/postgres`.
   Existing PostgreSQL 16 and 18 data directories upgrade in place via
@@ -111,10 +112,8 @@ on in Home Assistant and store backup files as carefully as passwords. With a
 
 Default exposed port:
 
-- `8443/tcp`: web console, Hub API and agent connections (HTTPS)
-
-Port `8080/tcp` (plain HTTP when `tls_mode` is `disabled`) is not published by
-default.
+- `8443/tcp`: web console, Hub API and agent connections (HTTPS when **TLS** is
+  on, plain HTTP when **TLS** is off)
 
 ## Notes
 

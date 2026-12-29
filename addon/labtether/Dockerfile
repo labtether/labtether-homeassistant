@@ -65,7 +65,7 @@ RUN export DEBIAN_FRONTEND=noninteractive \
   && rm -f /usr/bin/tempio
 
 # The v3 Rust Hub embeds the GPUI browser console and serves it alongside the
-# API and agent connections on port 8443 (or port 8080 when tls_mode=disabled).
+# API and agent connections on port 8443 (HTTPS when TLS is on, plain HTTP when off).
 COPY --from=hub --chmod=0755 /usr/local/bin/labtether-hub-rs /usr/local/bin/labtether-hub-rs
 COPY addon/labtether/run.sh /run.sh
 COPY addon/labtether/lib/ /usr/local/lib/labtether-addon/

@@ -45,9 +45,8 @@ from .const import (
     usage_metrics,
     hub_device_name,
     power_scope,
-    CONTROLLABLE_KINDS,
-    POWER_ACTION_SOURCES,
-    RUN_ACTION_ALLOWLIST,
+    asset_is_switchable,
+    run_action_allowlist,
     hub_registry_key,
     asset_registry_key,
     ca_issue_id,
@@ -189,10 +188,7 @@ def _legacy_unique_id_migrations(coordinator: LabTetherCoordinator) -> dict[tupl
                 f"{DOMAIN}_{entry_id}_{asset_id}_{metric_key}"
             )
 
-        if (
-            asset.get("type") in CONTROLLABLE_KINDS
-            and asset.get("source", "") in POWER_ACTION_SOURCES
-        ):
+        if asset_is_switchable(asset, getattr(coordinator.api, "api_version", None)):
             migrations[("switch", f"{DOMAIN}_{asset_id}_power")] = (
                 f"{DOMAIN}_{entry_id}_{asset_id}_power"
             )
@@ -246,8 +242,7 @@ def _reconcile_registry_entries(
             )
         if (
             entry_pref(entry, CONF_IMPORT_SWITCHES, DEFAULT_IMPORT_SWITCHES)
-            and asset.get("type") in CONTROLLABLE_KINDS
-            and asset.get("source", "") in POWER_ACTION_SOURCES
+            and asset_is_switchable(asset, getattr(coordinator.api, "api_version", None))
         ):
             expected_unique_ids.add(f"{DOMAIN}_{entry_id}_{asset_id}_power")
 
@@ -278,6 +273,7 @@ def _reconcile_registry_entries(
 def _registry_inventory(entry: ConfigEntry, coordinator: LabTetherCoordinator) -> tuple:
     """Only membership, entity kinds and import settings affect stale records."""
     return (
+        getattr(coordinator.api, "api_version", None),
         frozenset(
             (asset["id"], asset.get("type"), asset.get("source", ""))
             for asset in coordinator.data.assets
@@ -317,7 +313,8 @@ def _register_run_action_service(hass: HomeAssistant) -> None:
         asset = target["coordinator"].data.get_asset(asset_id)
         source = str(asset.get("source", "")).strip().lower()
         device = _device_label(target, asset_id)
-        allowed_actions = RUN_ACTION_ALLOWLIST.get(source, frozenset())
+        client: LabTetherApiClient = target["client"]
+        allowed_actions = run_action_allowlist(source, getattr(client, "api_version", None))
         if action not in allowed_actions:
             if not allowed_actions:
                 raise vol.Invalid(f"Home Assistant can't run actions on {device}.")
@@ -330,7 +327,6 @@ def _register_run_action_service(hass: HomeAssistant) -> None:
         if params:
             raise vol.Invalid("run_action does not take params. Remove them from the call.")
 
-        client: LabTetherApiClient = target["client"]
         try:
             await client.async_run_action(
                 asset_id=asset_id,

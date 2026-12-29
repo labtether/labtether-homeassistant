@@ -17,8 +17,8 @@ from labtether.const import MAX_ASSETS_PER_RESPONSE
 from labtether.coordinator import LabTetherCoordinator
 
 
-def _mock_response(json_data, status=200, *, content_type="application/json"):
-    encoded = json.dumps(json_data).encode()
+def _mock_response(json_data=None, status=200, *, content_type="application/json"):
+    encoded = b"" if json_data is None else json.dumps(json_data).encode()
     resp = AsyncMock()
     resp.status = status
     resp.content_type = content_type
@@ -208,38 +208,83 @@ async def test_v3_firing_alerts_count_and_validation():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("action_id", "params", "expected_body"),
+    ("action_id", "expected_slug"),
     [
-        ("vm.shutdown", None, {"action": "shutdown", "force": False}),
-        ("ct.shutdown", None, {"action": "shutdown", "force": False}),
-        ("vm.stop", None, {"action": "shutdown", "force": True}),
-        ("container.stop", None, {"action": "shutdown", "force": True}),
-        ("vm.reboot", {"reason": "patching"}, {"action": "reboot", "force": False, "reason": "patching"}),
+        ("vm.start", "start"),
+        ("ct.start", "start"),
+        ("vm.shutdown", "shutdown"),
+        ("ct.shutdown", "shutdown"),
+        ("vm.stop", "stop"),
+        ("ct.stop", "stop"),
+        ("vm.reboot", "restart"),
+        ("ct.reboot", "restart"),
+    ],
+)
+async def test_v3_proxmox_guest_actions_use_guests_route_and_accept_204(
+    action_id, expected_slug
+):
+    """Hub v3 controls Proxmox guests via POST /api/v2/guests/{asset_id}/{action} -> 204."""
+    client = _client(api_version="v3")
+    client._session.request = MagicMock(
+        return_value=_mock_response(None, status=204, content_type="")
+    )
+
+    result = await client.async_run_action(
+        asset_id="proxmox:c1:qemu:201",
+        action_type="connector_action",
+        connector_id="proxmox",
+        action_id=action_id,
+    )
+
+    assert result == {}
+    call = client._session.request.call_args
+    assert call.args == (
+        "POST",
+        f"https://hub.example.test:8443/api/v2/guests/proxmox%3Ac1%3Aqemu%3A201/{expected_slug}",
+    )
+    assert "json" not in call.kwargs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("action_id", "params", "expected_body", "hub_status"),
+    [
+        ("shutdown", None, {"action": "shutdown", "force": False}, "succeeded"),
+        ("stop", None, {"action": "shutdown", "force": True}, "succeeded"),
+        ("container.stop", None, {"action": "shutdown", "force": True}, "succeeded"),
+        ("reboot", {"reason": "patching"}, {"action": "reboot", "force": False, "reason": "patching"}, "succeeded"),
         (
             "wake",
             {"mac_address": "00:11:22:33:44:55"},
             {"action": "wake_on_lan", "force": False, "mac_address": "00:11:22:33:44:55"},
+            "dispatched",
+        ),
+        (
+            "wake_on_lan",
+            {"mac_address": "00:11:22:33:44:55"},
+            {"action": "wake_on_lan", "force": False, "mac_address": "00:11:22:33:44:55"},
+            "dispatched",
         ),
     ],
 )
-async def test_v3_run_action_maps_power_verbs_and_encodes_asset_id(
-    action_id, params, expected_body
+async def test_v3_run_action_maps_power_verbs_and_accepts_wol_dispatched(
+    action_id, params, expected_body, hub_status
 ):
-    """Power calls must target the URL-encoded v3 power endpoint."""
+    """Host power calls hit /api/v2/assets/{id}/power; WoL returns status=dispatched."""
     client = _client(api_version="v3")
     client._session.request = MagicMock(
-        return_value=_mock_response({"status": "succeeded"})
+        return_value=_mock_response({"status": hub_status})
     )
 
     result = await client.async_run_action(
         asset_id="node/with space",
         action_type="connector_action",
-        connector_id="proxmox",
+        connector_id="agent",
         action_id=action_id,
         params=params,
     )
 
-    assert result == {"status": "succeeded"}
+    assert result == {"status": hub_status}
     call = client._session.request.call_args
     assert call.args == (
         "POST",
@@ -249,10 +294,12 @@ async def test_v3_run_action_maps_power_verbs_and_encodes_asset_id(
 
 
 @pytest.mark.asyncio
-async def test_v3_power_request_that_was_not_carried_out_is_an_error():
+@pytest.mark.parametrize("bad_status", ["allowed", "blocked", "failed", None])
+async def test_v3_power_request_that_was_not_carried_out_is_an_error(bad_status):
     """The first 3.0 Hubs answer 200 "allowed" and send nothing to the device."""
     client = _client(api_version="v3")
-    client._session.request = MagicMock(return_value=_mock_response({"status": "allowed"}))
+    payload = {} if bad_status is None else {"status": bad_status}
+    client._session.request = MagicMock(return_value=_mock_response(payload))
     with pytest.raises(LabTetherApiError, match="did not carry it out"):
         await client.async_run_action(asset_id="nas01", action_id="reboot")
 
@@ -264,11 +311,42 @@ async def test_v3_run_action_rejects_unsupported_action():
 
     with pytest.raises(LabTetherApiError, match="Unsupported power action"):
         await client.async_run_action(asset_id="nas01", action_id="snapshot.delete")
-    # Wake-on-LAN does not start a VM: the switch would say on and the VM stay off.
-    for start in ("vm.start", "ct.start", "container.start"):
+    with pytest.raises(LabTetherApiError, match="Unsupported power action"):
+        await client.async_run_action(
+            asset_id="proxmox:c1:qemu:201", connector_id="proxmox", action_id="snapshot.delete"
+        )
+    # Non-Proxmox start has no v3 route: Wake-on-LAN would leave a VM or container off.
+    for connector_id, start in (
+        ("truenas", "vm.start"),
+        ("docker", "container.start"),
+        (None, "start"),
+    ):
         with pytest.raises(LabTetherApiError, match="can't start this device yet"):
-            await client.async_run_action(asset_id="vm-100", action_id=start)
+            await client.async_run_action(
+                asset_id="vm-100", connector_id=connector_id, action_id=start
+            )
     client._session.request.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_v3_setup_preview_counts_only_proxmox_as_switchable():
+    """On Hub v3 only Proxmox VMs and LXC containers get working power switches."""
+    client = _client()
+    client._session.request = MagicMock(
+        side_effect=[
+            _mock_response({"service": "labtether-hub", "name": "LabTether Hub", "version": "3.0.0"}),
+            _mock_response([
+                {"asset_id": "proxmox:c1:qemu:201", "type": "vm", "source": "proxmox", "status": "online"},
+                {"asset_id": "proxmox:c1:lxc:202", "type": "container", "source": "proxmox", "status": "stopped"},
+                {"asset_id": "docker-ct-1", "type": "docker-container", "source": "docker", "status": "online"},
+                {"asset_id": "truenas-vm-1", "type": "vm", "source": "truenas", "status": "online"},
+            ]),
+            _mock_response([]),
+        ]
+    )
+
+    preview = await client.async_get_setup_preview()
+    assert preview["switchable_asset_count"] == 2
 
 
 @pytest.mark.asyncio
