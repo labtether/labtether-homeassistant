@@ -27,17 +27,6 @@ jobs:
       issues: write # labels and comments on pull requests use the issues API
       pull-requests: write
     steps:
-      - name: Keep the add-on store branch
-        # homeassistant-addon-repo is the live add-on store. Never let a
-        # pull request from it be closed and its branch deleted.
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh pr list --repo "${GITHUB_REPOSITORY}" --state open --head homeassistant-addon-repo \
-            --json number --jq '.[].number' |
-            while read -r number; do
-              gh pr edit "${number}" --repo "${GITHUB_REPOSITORY}" --add-label keep
-            done
       - name: Close stale pull requests
         uses: actions/stale@4391f3da665fdf50b6810c1a66712fb9ba21aa93 # v11.0.0
         with:

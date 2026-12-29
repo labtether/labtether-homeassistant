@@ -11,14 +11,6 @@ updates:
     cooldown:
       default-days: 7
 
-  - package-ecosystem: docker
-    open-pull-requests-limit: 0
-    directory: "/addon/labtether"
-    schedule:
-      interval: weekly
-    cooldown:
-      default-days: 7
-
   - package-ecosystem: github-actions
     open-pull-requests-limit: 0
     directory: "/"

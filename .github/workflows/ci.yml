@@ -131,66 +131,7 @@ jobs:
         run: python -m pip check
 
       - name: Run tests
-        env:
-          TEST_SCOPE: ${{ needs.qa-contracts.outputs.test_scope }}
-        run: |
-          if [[ "${TEST_SCOPE}" == "addon" ]]; then
-            python -m pytest tests/test_addon_run_script.py tests/test_public_addon_images.py -v
-          else
-            python -m pytest tests/ -v
-          fi
-
-  addon-container-security:
-    needs: qa-contracts
-    if: >-
-      needs.qa-contracts.outputs.checks_required != 'false' &&
-      contains(format(',{0},', needs.qa-contracts.outputs.contracts), ',addon-installed-container,')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
-      - name: Resolve add-on test build inputs
-        id: inputs
-        run: |
-          set -euo pipefail
-          build_from="$(sed -n 's/^ARG BUILD_FROM=//p' addon/labtether/Dockerfile)"
-          # shellcheck disable=SC2016 # Match the literal shell parameter expansion.
-          hub_image="$(sed -n 's/^readonly HUB_IMAGE="${ADDON_TEST_HUB_IMAGE:-\([^}]*\)}"$/\1/p' tests/addon_container_security_test.sh)"
-          [[ "${build_from}" =~ ^.+@sha256:[0-9a-f]{64}$ ]]
-          [[ "${hub_image}" =~ ^.+@sha256:[0-9a-f]{64}$ ]]
-          {
-            echo "build_from=${build_from}"
-            echo "hub_image=${hub_image}"
-          } >> "${GITHUB_OUTPUT}"
-
-      - name: Build add-on image with cache
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: addon/labtether/Dockerfile
-          load: true
-          tags: labtether-ha-addon-security-test:ci
-          build-args: |
-            BUILD_FROM=${{ steps.inputs.outputs.build_from }}
-            HUB_IMAGE=${{ steps.inputs.outputs.hub_image }}
-          cache-from: type=gha,scope=addon-amd64
-          cache-to: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && 'type=gha,mode=max,scope=addon-amd64,ignore-error=true' || '' }}
-
-      - name: Verify immutable build inputs and unprivileged hub runtime
-        env:
-          ADDON_TEST_PREBUILT_IMAGE: labtether-ha-addon-security-test:ci
-        run: ./tests/addon_container_security_test.sh
-
-      - name: Verify PostgreSQL 16 and 18 to 19 in-place upgrade and fail-closed version checks
-        env:
-          ADDON_TEST_PREBUILT_IMAGE: labtether-ha-addon-security-test:ci
-        run: ./tests/addon_postgres_upgrade_test.sh
+        run: python -m pytest tests/ -v
 
   # Heavy full HA Core container boot; run only on manual dispatch.
   home-assistant-disposable-tls:
@@ -266,7 +207,7 @@ jobs:
 
   ci-result:
     name: CI result
-    needs: [line-limit, qa-contracts, test, addon-container-security, home-assistant-disposable-tls]
+    needs: [line-limit, qa-contracts, test, home-assistant-disposable-tls]
     if: always()
     runs-on: ubuntu-slim
     timeout-minutes: 2
@@ -287,7 +228,6 @@ jobs:
               sys.exit("MANUAL_DISPATCH must be 'true' or 'false'")
           required = {"line-limit", "qa-contracts"}
           owners = {
-              "addon-installed-container": "addon-container-security",
               "ha-disposable-tls": "home-assistant-disposable-tls",
           }
           manual_only = {"home-assistant-disposable-tls"}
@@ -301,7 +241,6 @@ jobs:
           selected = set(contracts.split(",")) - {""}
           if selected - owners.keys():
               sys.exit("QA selection contains a contract without a CI check")
-          # Add-on docs match a contract glob but still skip source checks.
           # Heavy HA Core container boot runs only on manual dispatch.
           # Match the job predicates: checks, contract, and trigger must be enabled.
           if checks == "true":
