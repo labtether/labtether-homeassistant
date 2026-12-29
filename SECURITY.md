@@ -10,7 +10,7 @@
 
 ## Reporting a Vulnerability
 
-Please report suspected vulnerabilities in the LabTether Home Assistant integration or add-on privately:
+Please report suspected vulnerabilities in the LabTether Home Assistant integration privately:
 
 - [Report a vulnerability](https://github.com/labtether/labtether-homeassistant/security/advisories/new)
   through GitHub private vulnerability reporting, or
@@ -21,7 +21,7 @@ vulnerability.
 
 Include:
 
-- the affected version or commit, the Home Assistant version, and whether you use the integration, the add-on or both
+- the affected version or commit and the Home Assistant version
 - the impact and the steps to reproduce it
 - logs or screenshots with tokens, API keys and other secrets removed
 

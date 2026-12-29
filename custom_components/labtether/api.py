@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from ssl import SSLContext
 from typing import Any
@@ -24,6 +23,9 @@ from .const import (
     API_ALERTS_INSTANCES,
     API_ACTIONS_EXECUTE,
     API_DISCOVER,
+    API_V2_ACTIONS,
+    API_V2_ACTION_RUN,
+    API_V2_ALERT_ACK,
     API_V2_NODES,
     API_V2_ALERTS,
     API_V2_ASSET_POWER,
@@ -32,6 +34,14 @@ from .const import (
     MAX_ASSETS_PER_RESPONSE,
     asset_is_switchable,
     asset_usage_metrics,
+)
+from .http_helpers import (
+    API_RESPONSE_CHUNK_BYTES as API_RESPONSE_CHUNK_BYTES,
+    HUB_ERROR_BODY_BYTES as HUB_ERROR_BODY_BYTES,
+    HUB_ERROR_TEXT_CHARS as HUB_ERROR_TEXT_CHARS,
+    MAX_API_RESPONSE_BYTES as MAX_API_RESPONSE_BYTES,
+    hub_error_text,
+    read_bounded_json,
 )
 from .errors import (
     HubCACertificateError as HubCACertificateError,
@@ -54,12 +64,10 @@ from .validation import (
 
 _LOGGER = logging.getLogger(__name__)
 
-MAX_API_RESPONSE_BYTES = 8 * 1024 * 1024
-API_RESPONSE_CHUNK_BYTES = 64 * 1024
 API_REQUEST_TIMEOUT_SECONDS = 30
 API_CONNECT_TIMEOUT_SECONDS = 10
-HUB_ERROR_BODY_BYTES = 4096
-HUB_ERROR_TEXT_CHARS = 200
+WS_HEARTBEAT_SECONDS = 30.0
+WS_MAX_MESSAGE_BYTES = 256 * 1024
 HUB_VERSION_CHARS = 64
 ALERT_PAGE_SIZE = 500
 MAX_ALERT_INSTANCES = 10000
@@ -102,6 +110,11 @@ class LabTetherApiClient:
         return self._host
 
     @property
+    def session(self) -> ClientSession:
+        """Return the shared aiohttp ClientSession."""
+        return self._session
+
+    @property
     def api_version(self) -> str | None:
         """Return the detected hub API version, or None before discovery."""
         return self._api_version
@@ -142,51 +155,23 @@ class LabTetherApiClient:
             request_kwargs["ssl"] = self._ssl_context
         return request_kwargs
 
-    @staticmethod
-    async def _read_bounded_json(resp, *, expected_type: type = dict) -> Any:
-        """Read one bounded JSON value matching expected_type from a response."""
-        content_length = resp.content_length
-        if content_length is not None and content_length > MAX_API_RESPONSE_BYTES:
-            raise LabTetherResponseError("API response is too large")
-        if resp.content_type != "application/json":
-            raise LabTetherResponseError("API returned a non-JSON response")
+    def ws_connect_kwargs(self, path: str) -> tuple[str, dict[str, Any]]:
+        """Build the WebSocket URL and aiohttp ws_connect keyword arguments."""
+        scheme = "wss" if self._host.startswith("https://") else "ws"
+        ws_url = f"{scheme}://{self._host.split('://', 1)[1]}{path}"
+        kwargs: dict[str, Any] = {
+            "headers": self._headers,
+            "heartbeat": WS_HEARTBEAT_SECONDS,
+            "max_msg_size": WS_MAX_MESSAGE_BYTES,
+        }
+        if self._ignore_cert_errors:
+            kwargs["ssl"] = False
+        elif self._ssl_context is not None:
+            kwargs["ssl"] = self._ssl_context
+        return ws_url, kwargs
 
-        body = bytearray()
-        while len(body) <= MAX_API_RESPONSE_BYTES:
-            chunk = await resp.content.read(
-                min(API_RESPONSE_CHUNK_BYTES, MAX_API_RESPONSE_BYTES + 1 - len(body))
-            )
-            if not chunk:
-                break
-            body.extend(chunk)
-        if len(body) > MAX_API_RESPONSE_BYTES:
-            raise LabTetherResponseError("API response is too large")
-
-        try:
-            payload = json.loads(body)
-        except (json.JSONDecodeError, UnicodeDecodeError) as err:
-            raise LabTetherResponseError("API returned invalid JSON") from err
-        if not isinstance(payload, expected_type):
-            kind = "list" if expected_type is list else "object"
-            raise LabTetherResponseError(f"API returned an invalid response {kind}")
-        return payload
-
-    @staticmethod
-    async def _hub_error_text(resp) -> str:
-        """Return the Hub's error message, or a plain line without a status code."""
-        try:
-            if resp.content_type == "application/json":
-                payload = json.loads(await resp.content.read(HUB_ERROR_BODY_BYTES))
-                message = payload.get("error") if isinstance(payload, dict) else None
-                if isinstance(message, str):
-                    message = " ".join(message.split())[:HUB_ERROR_TEXT_CHARS]
-                    if message and message.isprintable():
-                        return message[:1].upper() + message[1:]
-        except (ClientError, asyncio.TimeoutError, ValueError):
-            pass
-        if resp.status >= 500:
-            return "The hub had an internal error"
-        return "The hub refused the request"
+    _read_bounded_json = staticmethod(read_bounded_json)
+    _hub_error_text = staticmethod(hub_error_text)
 
     async def _request(
         self,
@@ -468,6 +453,36 @@ class LabTetherApiClient:
         if params:
             body["params"] = params
         return await self._post(API_ACTIONS_EXECUTE, body)
+
+    async def async_get_saved_actions(self) -> list[dict[str, Any]]:
+        """List saved actions on a v3 Hub, returning [] when unsupported or unscoped."""
+        if self._api_version != "v3":
+            return []
+        try:
+            items = await self._get(API_V2_ACTIONS, expected_type=list)
+        except LabTetherPermissionError:
+            return []
+        except LabTetherHubError as err:
+            if err.status == 404:
+                return []
+            raise
+        return api_v3.saved_actions_from_response(items)
+
+    async def async_run_saved_action(self, action_id: str) -> dict[str, Any]:
+        """Trigger a saved action by ID on a v3 Hub."""
+        if self._api_version != "v3":
+            raise LabTetherApiError("Saved actions require LabTether Hub 3.0 or newer")
+        quoted_id = quote(validated_asset_id(action_id, field="action id"), safe="")
+        path = API_V2_ACTION_RUN.format(action_id=quoted_id)
+        return api_v3.require_action_run_accepted(await self._request("POST", path))
+
+    async def async_acknowledge_alert(self, asset_id: str) -> dict[str, Any]:
+        """Acknowledge an active device alert on a v3 Hub."""
+        if self._api_version != "v3":
+            raise LabTetherApiError("Acknowledging alerts requires LabTether Hub 3.0 or newer")
+        quoted_id = quote(validated_asset_id(asset_id), safe="")
+        path = API_V2_ALERT_ACK.format(asset_id=quoted_id)
+        return await self._request("POST", path)
 
 
 def _alert_asset_ids(instance: dict[str, Any]) -> list[str]:
