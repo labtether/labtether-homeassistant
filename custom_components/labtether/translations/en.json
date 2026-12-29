@@ -11,7 +11,7 @@
         },
         "data_description": {
           "host": "For example https://192.0.2.10:8443",
-          "api_key": "Needs assets:read and alerts:read (plus metrics:read on Hub 2.x). Add assets:run (actions:exec on Hub 2.x) for power switches.",
+          "api_key": "Needs assets:read, alerts:read, and events:read on Hub 3.0 (metrics:read on Hub 2.x). Add assets:run, actions:read, actions:run, and alerts:write for power switches, saved actions, and alert acknowledgements.",
           "name": "Names the hub device in Home Assistant."
         },
         "sections": {
@@ -41,7 +41,7 @@
           "scan_interval_seconds": "Polling interval (seconds)"
         },
         "data_description": {
-          "enable_run_action_service": "Adds the labtether.run_action service. Administrators only."
+          "enable_run_action_service": "Adds labtether.run_action, labtether.run_saved_action, labtether.acknowledge_alert, and saved action buttons. Administrators only."
         }
       },
       "reconfigure": {
@@ -116,7 +116,7 @@
           "scan_interval_seconds": "Polling interval (seconds)"
         },
         "data_description": {
-          "enable_run_action_service": "Adds the labtether.run_action service. Administrators only."
+          "enable_run_action_service": "Adds labtether.run_action, labtether.run_saved_action, labtether.acknowledge_alert, and saved action buttons. Administrators only."
         }
       }
     },
@@ -181,15 +181,39 @@
   "services": {
     "run_action": {
       "name": "Run action",
-      "description": "Starts or stops a VM or container through LabTether. Administrators only.",
+      "description": "Starts, stops, reboots, or wakes a device through LabTether. Administrators only.",
       "fields": {
         "device_id": {
           "name": "Device",
-          "description": "A VM or container that LabTether added. In YAML, asset_id with the LabTether device ID works too."
+          "description": "A device that LabTether added. In YAML, asset_id with the LabTether device ID works too."
         },
         "action": {
           "name": "Action",
-          "description": "Shut down asks the guest to shut down. On Proxmox, Stop VM and Stop LXC container force it off."
+          "description": "Shut down asks the guest or host to shut down. On Proxmox, Stop VM and Stop LXC container force it off."
+        }
+      }
+    },
+    "run_saved_action": {
+      "name": "Run saved action",
+      "description": "Triggers a saved action defined on a LabTether 3.0 hub. Administrators only.",
+      "fields": {
+        "action_id": {
+          "name": "Saved action ID",
+          "description": "The saved action ID from LabTether (also shown in each saved action button's attributes)."
+        },
+        "entry_id": {
+          "name": "Hub entry ID",
+          "description": "Optional unless more than one LabTether hub has the same action ID."
+        }
+      }
+    },
+    "acknowledge_alert": {
+      "name": "Acknowledge alert",
+      "description": "Acknowledges an active device alert on a LabTether 3.0 hub. Administrators only.",
+      "fields": {
+        "device_id": {
+          "name": "Device",
+          "description": "A device that LabTether added. In YAML, asset_id with the LabTether device ID works too."
         }
       }
     }

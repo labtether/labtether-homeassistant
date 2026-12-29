@@ -28,3 +28,29 @@ run_action:
               value: container.start
             - label: Stop Docker container
               value: container.stop
+            - label: Reboot host
+              value: reboot
+            - label: Shut down host
+              value: shutdown
+            - label: Wake host (Wake-on-LAN)
+              value: wake_on_lan
+
+run_saved_action:
+  fields:
+    action_id:
+      required: true
+      selector:
+        text: {}
+    entry_id:
+      required: false
+      selector:
+        text: {}
+
+acknowledge_alert:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          filter:
+            - integration: labtether

@@ -1,6 +1,6 @@
 # AGENTS.md — LabTether Home Assistant
 
-Home Assistant custom integration and add-on.
+Home Assistant custom integration (HACS).
 
 ## Read first
 
@@ -63,9 +63,8 @@ Read user-facing text once against this list before you ship it.
 
 ## Notes
 
-- `docs/development.md` says how to test and release. `addon/labtether/DOCS.md`
-  is for people who run the add-on. Change the page in the same commit as the
-  code.
+- `docs/development.md` says how to test and release. Change the page in the
+  same commit as the code.
 - Open work is in `TODO.md` in the workspace folder above this repo, not here.
 - What changed, why and what was checked goes into the commit message, not into
   a report in this repo.
@@ -112,9 +111,6 @@ Read user-facing text once against this list before you ship it.
 - These checks fail most often in CI. Run the ones your change touches before
   you push:
   - `python3 scripts/ci/check-private-info.py` for any change.
-  - `./tests/addon_container_security_test.sh` for add-on Dockerfile, build
-    input or image pin changes. It is this repo's most common CI failure and
-    needs Docker, so run it on the Linux lab machine.
   - The affected `pytest` file for integration changes.
 - Read a red run with `gh run view <run-id> --log-failed` and fix every failure
   in one push. A new push cancels the run in progress.
@@ -123,18 +119,16 @@ Read user-facing text once against this list before you ship it.
 
 ## This repo
 
-- Integration: `custom_components/labtether/`. Add-on: `addon/labtether/`.
-  Tests: `tests/`.
-- Keep config-flow validation, coordinator lifecycle, entity identity and
-  availability, and Hub REST, auth and polling behavior intact. Never block
+- Integration: `custom_components/labtether/`. Tests: `tests/`.
+- Keep config-flow validation, coordinator lifecycle, WebSocket push, entity
+  identity and availability, and Hub REST/auth behavior intact. Never block
   Home Assistant's event loop.
 - Set up dev dependencies in the existing Python environment with
   `python -m pip install --require-hashes -r requirements-dev.txt`. Run one
   file, for example `python -m pytest tests/test_config_flow.py -v`.
-- Unit tests use fixtures. Real Supervisor checks run only on the approved
+- Unit tests use fixtures. Real Home Assistant checks run only on the approved
   lab Home Assistant named in the workspace guide, which is in daily use: touch
-  only the LabTether add-on, integration and their test entities, and remove
-  test leftovers. No other Home Assistant is a test target.
-- Keep integration and add-on versions and packaging in step. The add-on
-  releases in the workspace companions stage, after the same-version Hub
-  image is public.
+  only the LabTether integration and its test entities, and remove test
+  leftovers. No other Home Assistant is a test target.
+- The experimental Supervisor add-on was retired (2026-12-29); this repo ships
+  the HACS integration only.

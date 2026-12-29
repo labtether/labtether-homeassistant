@@ -19,12 +19,17 @@ alert fires.
 
 - **A device for each machine, VM and container**, with online status and CPU,
   memory and disk sensors.
-- **Power switches** to start and shut down VMs and containers.
-- **Hub sensors** for reachability, device count and active alerts, ready to
-  use in automations.
-- **The `labtether.run_action` action** for start and stop from your own
-  automations. It is off until you turn it on.
-- **New devices appear on their own.** No reload needed.
+- **Live push on Hub 3.0.** Connects to the hub event stream so device status,
+  active alerts and Home Assistant events update immediately, with automatic
+  polling fallback for older hubs or read-only keys.
+- **Power switches and saved action buttons** to start and shut down VMs,
+  reboot or wake hosts, acknowledge alerts, or run saved actions from
+  dashboards and automations.
+- **Automation actions (`labtether.run_action`, `labtether.run_saved_action`,
+  `labtether.acknowledge_alert`)** and live events (`labtether_alert`,
+  `labtether_device_status`, `labtether_command_completed`). Mutating actions
+  stay off until you turn them on.
+- **New devices and saved actions appear on their own.** No reload needed.
 - **More than one hub.** Each connection keeps its own entities, and upgrades
   keep the ones you have.
 - **No loops.** It works alongside LabTether's own Home Assistant connector
@@ -53,10 +58,11 @@ Copy `custom_components/labtether` into your Home Assistant
 1. Go to **Settings > Devices & Services > Add Integration** and search for
    **LabTether**.
 2. Enter your hub URL (for example `https://192.0.2.10:8443`) and an API key
-   made for this Home Assistant, with only the access it needs: `assets:read`
-   and `alerts:read` (plus `metrics:read` on Hub 2.x), and `assets:run`
-   (`actions:exec` on Hub 2.x) if you use power switches or
-   `labtether.run_action`.
+   made for this Home Assistant, with only the access it needs: `assets:read`,
+   `alerts:read` and `events:read` on Hub 3.0 (`metrics:read` on Hub 2.x), plus
+   `assets:run`, `actions:read`, `actions:run` and `alerts:write`
+   (`actions:exec` on Hub 2.x) if you use power switches, saved action buttons,
+   or automation actions.
 3. If your hub uses a private CA, copy its PEM file into the Home Assistant
    config folder first. Open **Certificate** and enter its path, for example
    `/config/labtether-ca.pem`. Certificate and hub-name checks stay on.
@@ -98,6 +104,7 @@ when you leave it empty. Give each hub its own name when you add more than one.
 | Status | Binary sensor | Hub reachability (off when the last poll failed) |
 | Devices | Sensor | Number of devices on the hub |
 | Active alerts | Sensor | Number of firing alerts; its `devices` attribute names the devices |
+| Saved actions | Button | One button per saved action on Hub 3.0 (when actions are enabled, administrators only) |
 
 ### One device per machine, VM or container
 
@@ -121,24 +128,41 @@ them for its own host device. New setups get entity IDs from these names, for
 example `sensor.labtether_hub_devices` and `sensor.nas01_cpu_usage`. After an
 upgrade, your entities keep the IDs they already have.
 
-## The `labtether.run_action` action
+## Live events and automation actions
 
-Runs an approved start or stop action from an automation you control. It is off
-by default and does not expose any other connector actions or parameters.
+### Live events from LabTether (Hub 3.0)
 
-In the automation editor, pick the device and the action. In YAML, use
-`vm.start` / `vm.shutdown` / `vm.stop` for Proxmox VMs and
-`ct.start` / `ct.shutdown` / `ct.stop` for Proxmox LXC containers. On Hub 2.x,
-TrueNAS VMs (`vm.start` / `vm.stop`) and Docker containers
-(`container.start` / `container.stop`) are also supported. For Proxmox,
-`vm.shutdown` / `ct.shutdown` ask the guest to shut down, while `vm.stop` /
-`ct.stop` force it off.
+With an API key that includes `events:read`, the integration keeps a WebSocket
+connection open to the hub and fires Home Assistant events immediately:
+
+- `labtether_alert` (`entry_id`, `hub_name`, `asset_id`, `device_name`,
+  `active`, `acknowledged`, `summary`)
+- `labtether_device_status` (`entry_id`, `hub_name`, `asset_id`, `device_name`,
+  `online`, plus `platform` and `capabilities` on connect)
+- `labtether_command_completed` (`entry_id`, `hub_name`, `asset_id`,
+  `device_name`, `request_id`, `status`, `exit_code`)
+
+If the key lacks `events:read` (or the hub is 2.x), live push stays off and
+periodic polling keeps working.
+
+### Actions from Home Assistant automations
+
+Turn on **Allow actions from automations** under **Configure** to enable
+administrator-only actions and saved action buttons:
+
+- `labtether.run_action`: runs an approved power action on a VM, container, or
+  agent host (`vm.start` / `vm.shutdown` / `vm.stop`, `ct.start` /
+  `ct.shutdown` / `ct.stop`, `reboot`, `shutdown`, `wake_on_lan`; plus TrueNAS
+  VMs and Docker containers on Hub 2.x).
+- `labtether.run_saved_action`: runs a saved action on Hub 3.0 by `action_id`
+  (requires `actions:run`).
+- `labtether.acknowledge_alert`: acknowledges an active device alert on Hub 3.0
+  (requires `alerts:write`).
 
 ```yaml
-action: labtether.run_action
+action: labtether.run_saved_action
 data:
-  asset_id: "pve-vm-100"
-  action: "vm.start"
+  action_id: "nightly-prune"
 ```
 
 `asset_id` is the device's LabTether ID, shown next to the model on its device
@@ -146,19 +170,12 @@ page. The editor writes `device_id` instead. `entry_id` is optional when that ID
 is unique across your LabTether hubs. If two hubs have the same ID, the call is
 rejected until you set `entry_id`.
 
-## Run the hub inside Home Assistant (experimental)
+## Running the LabTether hub
 
-This repository also has a Home Assistant add-on that runs the LabTether hub
-itself. For a homelab you rely on, Docker Compose is still the recommended way
-to run the hub.
-
-In **Settings > Apps > App store** (**Settings > Add-ons > Add-on Store**
-before Home Assistant 2026.2), add
-`https://github.com/labtether/labtether-homeassistant#homeassistant-addon-repo`.
-The configuration and database options are in
-[`addon/labtether/DOCS.md`](addon/labtether/DOCS.md). The add-on runs the hub
-and its embedded web console on port `8443`. Install the integration above if
-you also want LabTether entities.
+The experimental Home Assistant Supervisor add-on was retired on 2026-12-29.
+Run LabTether Hub with Docker Compose or the standalone binary from
+[labtether/labtether](https://github.com/labtether/labtether), then connect
+Home Assistant with this HACS integration.
 
 ## Contributing
 

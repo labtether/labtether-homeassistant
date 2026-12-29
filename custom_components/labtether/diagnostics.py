@@ -47,12 +47,14 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: ConfigE
         return report
     coordinator = loaded["coordinator"]
     data = coordinator.data
+    event_stream = loaded.get("event_stream")
     return {
         **report,
         "hub": {
             "version": loaded["client"].hub_version,
             "api_version": loaded["client"].api_version,
             "last_update_succeeded": coordinator.last_update_success,
+            "websocket_status": event_stream.status if event_stream is not None else "inactive",
         },
         "devices": dict(
             Counter(
@@ -63,4 +65,5 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: ConfigE
         ),
         "devices_with_usage": len(data.metrics),
         "firing_alerts": data.firing_alerts_count,
+        "saved_actions": len(getattr(data, "saved_actions", ())),
     }

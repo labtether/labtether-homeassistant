@@ -32,6 +32,12 @@
   "services": {
     "run_action": {
       "service": "mdi:play-circle-outline"
+    },
+    "run_saved_action": {
+      "service": "mdi:flash-outline"
+    },
+    "acknowledge_alert": {
+      "service": "mdi:check-circle-outline"
     }
   }
 }

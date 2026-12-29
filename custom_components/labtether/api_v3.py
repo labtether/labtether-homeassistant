@@ -11,6 +11,7 @@ from .const import (
     EXCLUDED_SOURCES,
     MAX_ASSET_FIELD_LENGTH,
     MAX_ASSETS_PER_RESPONSE,
+    MAX_SAVED_ACTIONS_PER_RESPONSE,
     MEASURED_USAGE,
     MEMORY_METRIC,
 )
@@ -212,3 +213,41 @@ def require_power_done(answer: dict[str, Any]) -> dict[str, Any]:
     if answer.get("status") not in _DONE_POWER_STATUSES:
         raise LabTetherApiError("The hub did not carry it out")
     return answer
+
+
+def saved_actions_from_response(items: list) -> list[dict[str, Any]]:
+    """Validate and normalize a v3 /api/v2/actions response."""
+    if len(items) > MAX_SAVED_ACTIONS_PER_RESPONSE:
+        raise LabTetherApiError(
+            f"API returned more than {MAX_SAVED_ACTIONS_PER_RESPONSE} saved actions"
+        )
+    actions: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            raise LabTetherApiError("API returned an invalid saved action record")
+        action_id = validated_asset_id(item.get("id"), field="action id")
+        if action_id in seen_ids:
+            raise LabTetherApiError("API returned duplicate saved action IDs")
+        seen_ids.add(action_id)
+        for field in ("name", "description"):
+            validate_optional_asset_string(item, field)
+        actions.append(
+            {
+                "id": action_id,
+                "name": str(item.get("name") or action_id).strip() or action_id,
+                "description": str(item.get("description") or "").strip(),
+            }
+        )
+    return actions
+
+
+def require_action_run_accepted(answer: dict[str, Any]) -> dict[str, Any]:
+    """Verify a v3 saved action run succeeded or is still running asynchronously."""
+    status = answer.get("status")
+    if status in {"succeeded", "running"}:
+        return answer
+    detail = answer.get("error") or answer.get("summary")
+    if isinstance(detail, str) and detail.strip():
+        raise LabTetherApiError(detail.strip())
+    raise LabTetherApiError("The saved action failed on the hub")

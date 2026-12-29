@@ -18,6 +18,7 @@ DEFAULT_SCAN_INTERVAL = 30  # seconds
 MIN_SCAN_INTERVAL = 5
 MAX_SCAN_INTERVAL = 3600
 MAX_ASSETS_PER_RESPONSE = 2048
+MAX_SAVED_ACTIONS_PER_RESPONSE = 512
 MAX_ASSET_IDENTITIES_PER_ENTRY = 4096
 # Asset IDs count toward the budget above for this long after they were last
 # seen, so normal churn (such as recreated Docker containers) ages out.
@@ -53,23 +54,35 @@ API_ACTIONS_EXECUTE = "/actions/execute"
 # LabTether v3 Rust Hub API endpoints
 API_V2_NODES = "/api/v2/nodes"
 API_V2_ALERTS = "/api/v2/alerts"
+API_V2_ALERT_ACK = "/api/v2/alerts/{asset_id}/ack"
 API_V2_ASSET_POWER = "/api/v2/assets/{asset_id}/power"
 API_V2_GUEST_ACTION = "/api/v2/guests/{asset_id}/{action}"
+API_V2_ACTIONS = "/api/v2/actions"
+API_V2_ACTION_RUN = "/api/v2/actions/{action_id}/run"
+API_V2_EVENTS_WS = "/api/v2/events/ws"
+
+# Home Assistant event bus names fired by live Hub 3.0 WebSocket push
+EVENT_ALERT = f"{DOMAIN}_alert"
+EVENT_DEVICE_STATUS = f"{DOMAIN}_device_status"
+EVENT_COMMAND_COMPLETED = f"{DOMAIN}_command_completed"
 
 # Public on every v3 Hub, also those without a root route
 API_DISCOVER = "/api/v1/discover"
 
 # HA platforms to set up
-PLATFORMS = ["sensor", "binary_sensor", "switch"]
+PLATFORMS = ["sensor", "binary_sensor", "switch", "button"]
 
 # Asset kinds that support power control (start/stop). The Hub reports Docker
 # containers as "docker-container"; "container" covers Proxmox LXC and older Hubs.
 CONTROLLABLE_KINDS = {"vm", "container", "docker-container"}
 POWER_ACTION_SOURCES = {"proxmox", "truenas", "docker"}
-# A v3 Hub controls Proxmox VMs and LXC containers via /api/v2/guests/{id}/{action}.
-# TrueNAS VMs and Docker containers are not listed as controllable nodes on v3.
+# A v3 Hub controls Proxmox VMs and LXC containers via /api/v2/guests/{id}/{action}
+# and agent hosts via /api/v2/assets/{id}/power.
 V3_POWER_ACTION_SOURCES = frozenset({"proxmox"})
-V3_RUN_ACTION_ALLOWLIST = {"proxmox": RUN_ACTION_ALLOWLIST["proxmox"]}
+V3_RUN_ACTION_ALLOWLIST = {
+    "proxmox": RUN_ACTION_ALLOWLIST["proxmox"],
+    "agent": frozenset({"reboot", "shutdown", "wake_on_lan"}),
+}
 # A degraded device is connected and reports a problem.
 ACTIVE_ASSET_STATUSES = frozenset(
     {"online", "running", "up", "active", "healthy", "degraded"}

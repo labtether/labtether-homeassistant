@@ -31,6 +31,7 @@ _HA_MODULES = [
     "homeassistant.helpers.update_coordinator",
     "homeassistant.components",
     "homeassistant.components.binary_sensor",
+    "homeassistant.components.button",
     "homeassistant.components.repairs",
     "homeassistant.components.sensor",
     "homeassistant.components.switch",
@@ -64,6 +65,7 @@ _ha_helpers.service = sys.modules["homeassistant.helpers.service"]
 _ha_helpers.update_coordinator = sys.modules["homeassistant.helpers.update_coordinator"]
 _ha_components = sys.modules["homeassistant.components"]
 _ha_components.binary_sensor = sys.modules["homeassistant.components.binary_sensor"]
+_ha_components.button = sys.modules["homeassistant.components.button"]
 _ha_components.sensor = sys.modules["homeassistant.components.sensor"]
 _ha_components.switch = sys.modules["homeassistant.components.switch"]
 
@@ -189,6 +191,9 @@ ha_coordinator.UpdateFailed = Exception
 ha_binary_sensor = sys.modules["homeassistant.components.binary_sensor"]
 ha_binary_sensor.BinarySensorEntity = type("BinarySensorEntity", (), {})
 ha_binary_sensor.BinarySensorDeviceClass = MagicMock()
+
+ha_button = sys.modules["homeassistant.components.button"]
+ha_button.ButtonEntity = type("ButtonEntity", (), {})
 
 ha_sensor = sys.modules["homeassistant.components.sensor"]
 ha_sensor.SensorEntity = type("SensorEntity", (), {})
