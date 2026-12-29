@@ -11,7 +11,7 @@
         },
         "data_description": {
           "host": "For example https://192.0.2.10:8443",
-          "api_key": "Needs the scopes assets:read, metrics:read and alerts:read. Add actions:exec for power switches.",
+          "api_key": "Needs assets:read and alerts:read (plus metrics:read on Hub 2.x). Add assets:run (actions:exec on Hub 2.x) for power switches.",
           "name": "Names the hub device in Home Assistant."
         },
         "sections": {
@@ -79,7 +79,7 @@
           "api_key": "API key"
         },
         "data_description": {
-          "api_key": "Needs the scopes assets:read, metrics:read and alerts:read. Add actions:exec for power switches."
+          "api_key": "Needs assets:read and alerts:read (plus metrics:read on Hub 2.x). Add assets:run (actions:exec on Hub 2.x) for power switches."
         }
       }
     },
@@ -89,7 +89,7 @@
       "not_labtether": "{host} answered, but it is not a LabTether hub.",
       "hub_error": "{host} could not finish the request: {error}.",
       "invalid_auth": "The hub rejected this API key. Enter a valid key.",
-      "missing_scope": "This API key is missing a scope. Use a key with assets:read, metrics:read and alerts:read, plus actions:exec for power switches and actions from automations.",
+      "missing_scope": "This API key is missing a scope. Use a key with assets:read and alerts:read (plus metrics:read on Hub 2.x), and assets:run (actions:exec on Hub 2.x) for power switches and actions from automations.",
       "invalid_ca_certificate": "No valid PEM certificate at this path. Enter the full path of a PEM file inside Home Assistant.",
       "invalid_tls_config": "A CA certificate path needs an HTTPS URL with Ignore TLS certificate errors turned off.",
       "invalid_scan_interval": "Enter a polling interval from 5 to 3600 seconds.",

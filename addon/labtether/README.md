@@ -5,7 +5,7 @@ This add-on runs the LabTether v3 Rust Hub inside Home Assistant.
 ## What it does
 
 - Runs `/usr/local/bin/labtether-hub-rs` with the embedded GPUI web console on
-  HTTPS port `8443` (or plain HTTP port `8080` when `tls_mode` is `disabled`).
+  port `8443` (HTTPS when `tls` is `true`, plain HTTP when `tls` is `false`).
 - Supports either:
   - external PostgreSQL via `database_url`, or
   - bundled local PostgreSQL 19 initialized in `/data/postgres` when
@@ -21,7 +21,7 @@ This add-on runs the LabTether v3 Rust Hub inside Home Assistant.
 
 - `external_url` (optional; the `https://` address other machines use to reach the Hub)
 - `labtether_admin_password` (optional; creates `admin` at first start; leave blank to use the browser setup screen)
-- `tls_mode` (`auto`, `disabled`)
+- `tls` (`true` default for HTTPS with auto-generated CA; `false` for plain HTTP on port `8443` behind an HTTPS proxy)
 - `database_url` (optional; leave empty for bundled PostgreSQL 19)
 - `encryption_key` (optional when `auto_generate_credentials=true`; must decode to 32 bytes)
 - `labtether_owner_token` (optional when `auto_generate_credentials=true`; used for first-run browser setup, CLI and HA integration)

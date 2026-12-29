@@ -27,10 +27,10 @@ from .const import (
     API_V2_NODES,
     API_V2_ALERTS,
     API_V2_ASSET_POWER,
+    API_V2_GUEST_ACTION,
     EXCLUDED_SOURCES,
     MAX_ASSETS_PER_RESPONSE,
-    CONTROLLABLE_KINDS,
-    POWER_ACTION_SOURCES,
+    asset_is_switchable,
     asset_usage_metrics,
 )
 from .errors import (
@@ -194,7 +194,7 @@ class LabTetherApiClient:
         path: str,
         *,
         authenticated: bool = True,
-        expected_type: type = dict,
+        expected_type: type | None = dict,
         **kwargs: Any,
     ) -> Any:
         """Make a bounded request, authenticated except for identity discovery."""
@@ -215,7 +215,11 @@ class LabTetherApiClient:
                 if resp.status < 200 or resp.status >= 300:
                     _LOGGER.debug("LabTether %s %s answered HTTP %s", method, path, resp.status)
                     raise LabTetherHubError(await self._hub_error_text(resp), resp.status)
-                return await self._read_bounded_json(resp, expected_type=expected_type)
+                if expected_type is None and resp.status == 204:
+                    return {}
+                return await self._read_bounded_json(
+                    resp, expected_type=expected_type or dict
+                )
         except ClientSSLError as err:
             raise LabTetherTLSError(
                 f"The certificate of {self.host_label} is not trusted"
@@ -304,8 +308,7 @@ class LabTetherApiClient:
         switchable_assets = [
             asset
             for asset in assets
-            if asset.get("type") in CONTROLLABLE_KINDS
-            and asset.get("source", "") in POWER_ACTION_SOURCES
+            if asset_is_switchable(asset, self._api_version)
         ]
         sources = sorted({str(asset["source"]) for asset in assets if asset.get("source")})[:5]
         return {
@@ -427,11 +430,20 @@ class LabTetherApiClient:
         raise LabTetherApiError("API alert pagination exceeded its safety limit")
 
     async def _async_run_v3_power_action(
-        self, asset_id: str, action_id: str | None, params: dict | None
+        self,
+        asset_id: str,
+        connector_id: str | None,
+        action_id: str | None,
+        params: dict | None,
     ) -> dict:
-        path = API_V2_ASSET_POWER.format(
-            asset_id=quote(validated_asset_id(asset_id), safe="")
-        )
+        quoted_asset_id = quote(validated_asset_id(asset_id), safe="")
+        guest_verb = api_v3.guest_action(connector_id, action_id)
+        if guest_verb is not None:
+            path = API_V2_GUEST_ACTION.format(
+                asset_id=quoted_asset_id, action=guest_verb
+            )
+            return await self._request("POST", path, expected_type=None)
+        path = API_V2_ASSET_POWER.format(asset_id=quoted_asset_id)
         request = api_v3.power_request(action_id, params)
         return api_v3.require_power_done(await self._post(path, request))
 
@@ -445,7 +457,9 @@ class LabTetherApiClient:
     ) -> dict:
         """Run an action on a LabTether asset."""
         if self._api_version == "v3":
-            return await self._async_run_v3_power_action(asset_id, action_id, params)
+            return await self._async_run_v3_power_action(
+                asset_id, connector_id, action_id, params
+            )
         body: dict[str, Any] = {"type": action_type, "target": asset_id}
         if connector_id:
             body["connector_id"] = connector_id

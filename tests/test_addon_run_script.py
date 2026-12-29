@@ -96,14 +96,35 @@ def test_blank_admin_password_never_generates_a_password():
     assert 'persist_state_value "LABTETHER_ADMIN_PASSWORD"' not in run_script
 
 
-def test_addon_publishes_v3_https_console_and_api_port_only_by_default():
+def test_addon_publishes_v3_port_8443_and_dynamic_webui_protocol():
+    """Open Web UI must open https:// when TLS is on and http:// when TLS is off."""
     config = json.loads(ADDON_CONFIG.read_text())
+    run_script = RUN_SCRIPT.read_text()
 
     assert config["ingress"] is False
-    assert config["webui"] == "https://[HOST]:[PORT:8443]/"
-    assert config["ports"]["8443/tcp"] == 8443
-    assert config["ports"]["8080/tcp"] is None
-    assert "3000/tcp" not in config["ports"]
+    assert config["webui"] == "[PROTO:tls]://[HOST]:[PORT:8443]/"
+    assert config["options"]["tls"] is True
+    assert config["schema"]["tls"] == "bool"
+    assert "tls_mode" not in config["options"]
+    assert "tls_mode" not in config["schema"]
+    assert config["ports"] == {"8443/tcp": 8443}
+    assert "export LABTETHER_HTTP_PORT=8443" in run_script
+    assert "export LABTETHER_HTTPS_PORT=8443" in run_script
+    assert 'read_option_string "tls_mode"' in run_script
+
+    # Match Home Assistant Supervisor's RE_WEBUI expansion directly.
+    supervisor_re = re.compile(
+        r"^(?:(?P<s_prefix>https?)|\[PROTO:(?P<t_proto>\w+)\])"
+        r":\/\/\[HOST\]:\[PORT:(?P<t_port>\d+)\](?P<s_suffix>.*)$"
+    )
+    match = supervisor_re.match(config["webui"])
+    assert match is not None
+    proto_opt = match.group("t_proto")
+    port = config["ports"][f"{match.group('t_port')}/tcp"]
+    assert proto_opt in config["options"]
+    for tls_enabled, expected_scheme in ((True, "https"), (False, "http")):
+        proto = "https" if tls_enabled else "http"
+        assert f"{proto}://[HOST]:{port}{match.group('s_suffix')}" == f"{expected_scheme}://[HOST]:8443/"
 
 
 def test_addon_bundles_pg16_pg18_and_pg19_for_safe_inplace_upgrade():

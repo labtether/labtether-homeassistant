@@ -54,6 +54,7 @@ API_ACTIONS_EXECUTE = "/actions/execute"
 API_V2_NODES = "/api/v2/nodes"
 API_V2_ALERTS = "/api/v2/alerts"
 API_V2_ASSET_POWER = "/api/v2/assets/{asset_id}/power"
+API_V2_GUEST_ACTION = "/api/v2/guests/{asset_id}/{action}"
 
 # Public on every v3 Hub, also those without a root route
 API_DISCOVER = "/api/v1/discover"
@@ -65,6 +66,10 @@ PLATFORMS = ["sensor", "binary_sensor", "switch"]
 # containers as "docker-container"; "container" covers Proxmox LXC and older Hubs.
 CONTROLLABLE_KINDS = {"vm", "container", "docker-container"}
 POWER_ACTION_SOURCES = {"proxmox", "truenas", "docker"}
+# A v3 Hub controls Proxmox VMs and LXC containers via /api/v2/guests/{id}/{action}.
+# TrueNAS VMs and Docker containers are not listed as controllable nodes on v3.
+V3_POWER_ACTION_SOURCES = frozenset({"proxmox"})
+V3_RUN_ACTION_ALLOWLIST = {"proxmox": RUN_ACTION_ALLOWLIST["proxmox"]}
 # A degraded device is connected and reports a problem.
 ACTIVE_ASSET_STATUSES = frozenset(
     {"online", "running", "up", "active", "healthy", "degraded"}
@@ -124,6 +129,26 @@ def asset_is_on(asset) -> bool | None:
 def power_scope(api_version) -> str:
     """Return the API key scope a Hub asks for before it changes power."""
     return "assets:run" if api_version == "v3" else "actions:exec"
+
+
+def power_action_sources(api_version) -> frozenset[str]:
+    """Return the asset sources that support power switches for this Hub."""
+    return V3_POWER_ACTION_SOURCES if api_version == "v3" else frozenset(POWER_ACTION_SOURCES)
+
+
+def asset_is_switchable(asset, api_version=None) -> bool:
+    """Return whether an asset should get a power switch on this Hub."""
+    return (
+        asset.get("type") in CONTROLLABLE_KINDS
+        and str(asset.get("source", "")).strip().lower()
+        in power_action_sources(api_version)
+    )
+
+
+def run_action_allowlist(source: str, api_version=None) -> frozenset[str]:
+    """Return the allowed run_action verbs for a device source on this Hub."""
+    allowlist = V3_RUN_ACTION_ALLOWLIST if api_version == "v3" else RUN_ACTION_ALLOWLIST
+    return allowlist.get(source, frozenset())
 
 
 DEFAULT_HUB_DEVICE_NAME = "LabTether Hub"

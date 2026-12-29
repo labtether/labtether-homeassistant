@@ -11,20 +11,18 @@
   "init": false,
   "host_network": false,
   "ingress": false,
-  "webui": "https://[HOST]:[PORT:8443]/",
+  "webui": "[PROTO:tls]://[HOST]:[PORT:8443]/",
   "ports_description": {
-    "8443/tcp": "LabTether web console, Hub API and agent connections (HTTPS)",
-    "8080/tcp": "LabTether plain HTTP (only when TLS mode is disabled; not published by default)"
+    "8443/tcp": "LabTether web console, Hub API and agent connections (HTTPS when TLS is on, plain HTTP when off)"
   },
   "ports": {
-    "8443/tcp": 8443,
-    "8080/tcp": null
+    "8443/tcp": 8443
   },
   "map": ["ssl:ro"],
   "options": {
     "external_url": "",
     "labtether_admin_password": "",
-    "tls_mode": "auto",
+    "tls": true,
     "database_url": "",
     "encryption_key": "",
     "labtether_owner_token": "",
@@ -33,7 +31,7 @@
   "schema": {
     "external_url": "str?",
     "labtether_admin_password": "password?",
-    "tls_mode": "list(auto|disabled)",
+    "tls": "bool",
     "database_url": "password?",
     "encryption_key": "password?",
     "labtether_owner_token": "password?",

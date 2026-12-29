@@ -17,12 +17,12 @@ from .const import (
     ACTIVE_ASSET_STATUSES,
     INACTIVE_ASSET_STATUSES,
     DOMAIN,
-    CONTROLLABLE_KINDS,
-    POWER_ACTION_SOURCES,
     CONF_IMPORT_SWITCHES,
     DEFAULT_IMPORT_SWITCHES,
     asset_is_on,
+    asset_is_switchable,
     entry_pref,
+    power_action_sources,
     power_scope,
 )
 from .api import LabTetherApiError, LabTetherPermissionError
@@ -63,16 +63,16 @@ async def async_setup_entry(
     known_asset_ids: set[str] = set()
 
     def _switchable_asset_ids() -> set[str]:
+        api_version = getattr(coordinator.api, "api_version", None)
         return {
             asset["id"]
             for asset in coordinator.data.assets
-            if asset.get("type") in CONTROLLABLE_KINDS
-            and asset.get("source", "") in POWER_ACTION_SOURCES
-            and "id" in asset
+            if asset_is_switchable(asset, api_version) and "id" in asset
         }
 
+    api_version = getattr(coordinator.api, "api_version", None)
     for asset in coordinator.data.assets:
-        if asset.get("type") in CONTROLLABLE_KINDS and asset.get("source", "") in POWER_ACTION_SOURCES:
+        if asset_is_switchable(asset, api_version) and "id" in asset:
             entities.append(LabTetherPowerSwitch(coordinator, asset["id"]))
             known_asset_ids.add(asset["id"])
 
@@ -203,7 +203,12 @@ class LabTetherPowerSwitch(LabTetherEntity, SwitchEntity):
         if asset is None:
             raise HomeAssistantError("This device is no longer in LabTether.")
         source = str(asset.get("source", "")).strip().lower()
-        actions = _ACTION_MAP.get(source)
+        api_version = getattr(self.coordinator.api, "api_version", None)
+        actions = (
+            _ACTION_MAP.get(source)
+            if source in power_action_sources(api_version)
+            else None
+        )
         if actions is None:
             raise HomeAssistantError("LabTether can no longer control power for this device.")
         if source == "proxmox" and asset.get("type") == "container":

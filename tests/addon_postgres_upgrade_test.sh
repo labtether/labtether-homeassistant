@@ -60,7 +60,7 @@ write_options_json() {
 {
   "external_url": "",
   "labtether_admin_password": "",
-  "tls_mode": "auto",
+  "tls": true,
   "database_url": "",
   "encryption_key": "${ENCRYPTION_KEY}",
   "labtether_owner_token": "${OWNER_TOKEN}",

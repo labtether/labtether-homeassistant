@@ -5,6 +5,9 @@
 - Runs the v3 Rust Hub (`labtether-hub-rs`) with the embedded web console on
   port `8443` over post-quantum TLS 1.3. **Open Web UI** now opens port `8443`,
   and the separate Node/Next.js console on port `3000` is removed.
+- Replaces `tls_mode` with the boolean `tls` option (on by default) and serves
+  plain HTTP on port `8443` when `tls` is off, so **Open Web UI** opens
+  `https://` when TLS is on and `http://` when TLS is off.
 - Switches the add-on base image to Debian Trixie with bundled PostgreSQL 19
   and in-place upgrades from PostgreSQL 16 and 18 clusters.
 - Automatically moves local LabTether 2.0 databases into v3 with

@@ -254,3 +254,72 @@ async def test_switch_shows_the_requested_state_until_the_hub_reports_it(monkeyp
     await switch.async_turn_off()
     clock[0] += switch_module.PENDING_POWER_SECONDS
     assert switch.is_on is True  # the action never took effect: show the truth
+
+
+@pytest.mark.asyncio
+async def test_v3_hub_only_creates_switches_for_proxmox_guests():
+    """Hub v3 must not expose power switches whose Turn On always fails."""
+    assets = [
+        {"id": "proxmox:c1:qemu:201", "name": "web01", "type": "vm", "source": "proxmox", "status": "stopped"},
+        {"id": "proxmox:c1:lxc:202", "name": "dns01", "type": "container", "source": "proxmox", "status": "online"},
+        {"id": "docker-ct-1", "name": "nginx", "type": "docker-container", "source": "docker", "status": "online"},
+        {"id": "truenas-vm-1", "name": "nas-vm", "type": "vm", "source": "truenas", "status": "online"},
+    ]
+    coord = _make_coordinator(assets)
+    coord.api.api_version = "v3"
+    added = []
+    hass = MagicMock()
+    hass.data = {"labtether": {"entry-1": {"coordinator": coord}}}
+    entry = MagicMock(entry_id="entry-1", options={}, data={})
+
+    await async_setup_entry(hass, entry, lambda entities: added.extend(entities))
+
+    assert [switch._asset_id for switch in added] == [
+        "proxmox:c1:qemu:201",
+        "proxmox:c1:lxc:202",
+    ]
+    await added[0].async_turn_on()
+    coord.api.async_run_action.assert_awaited_once_with(
+        asset_id="proxmox:c1:qemu:201",
+        action_type="connector_action",
+        connector_id="proxmox",
+        action_id="vm.start",
+    )
+
+    # A stale non-Proxmox switch on a v3 Hub fails closed instead of calling an unsupported route.
+    stale_docker = LabTetherPowerSwitch(coord, "docker-ct-1")
+    with pytest.raises(HomeAssistantError, match="can no longer control power"):
+        await stale_docker.async_turn_on()
+
+
+@pytest.mark.asyncio
+async def test_v3_run_action_allows_proxmox_and_rejects_unsupported_sources(monkeypatch):
+    """On Hub v3 labtether.run_action permits Proxmox guest actions and refuses Docker/TrueNAS."""
+    import labtether as integration
+    from labtether.const import CONF_ENABLE_RUN_ACTION_SERVICE
+
+    coord = _make_coordinator([
+        {"id": "proxmox:c1:qemu:201", "name": "web01", "type": "vm", "source": "proxmox", "status": "stopped"},
+        {"id": "docker-ct-1", "name": "nginx", "type": "docker-container", "source": "docker", "status": "online"},
+    ])
+    coord.api.api_version = "v3"
+    entry = MagicMock(options={CONF_ENABLE_RUN_ACTION_SERVICE: True}, data={})
+    hass = MagicMock()
+    hass.services.has_service.return_value = False
+    hass.data = {"labtether": {"entry-1": {"coordinator": coord, "client": coord.api, "entry": entry}}}
+    register = MagicMock()
+    monkeypatch.setattr(integration, "async_register_admin_service", register)
+    integration._register_run_action_service(hass)
+    handler = register.call_args.args[3]
+
+    await handler(MagicMock(data={"asset_id": "proxmox:c1:qemu:201", "action": "vm.start"}))
+    coord.api.async_run_action.assert_awaited_once_with(
+        asset_id="proxmox:c1:qemu:201",
+        action_type="connector_action",
+        connector_id="proxmox",
+        action_id="vm.start",
+        params=None,
+    )
+
+    with pytest.raises(integration.vol.Invalid, match="can't run actions on nginx"):
+        await handler(MagicMock(data={"asset_id": "docker-ct-1", "action": "container.start"}))

@@ -19,8 +19,25 @@ from .validation import validate_optional_asset_string, validated_asset_id
 
 _HUB_NAME = "LabTether Hub"
 
-# A v3 Hub can shut down and reboot a device. It has no request that starts a
-# VM or container: Wake-on-LAN wakes a machine and would leave a VM off.
+# A v3 Hub controls Proxmox VMs and LXC containers via /api/v2/guests/{id}/{action}.
+_GUEST_ACTIONS = {
+    "start": "start",
+    "vm.start": "start",
+    "ct.start": "start",
+    "shutdown": "shutdown",
+    "vm.shutdown": "shutdown",
+    "ct.shutdown": "shutdown",
+    "stop": "stop",
+    "vm.stop": "stop",
+    "ct.stop": "stop",
+    "reboot": "restart",
+    "restart": "restart",
+    "vm.reboot": "restart",
+    "ct.reboot": "restart",
+}
+
+# Host power actions hit /api/v2/assets/{id}/power (agent reboot/shutdown or WoL).
+# Wake-on-LAN wakes a physical machine and does not start a VM or container.
 _POWER_ACTIONS = {
     "shutdown": ("shutdown", False),
     "vm.shutdown": ("shutdown", False),
@@ -36,6 +53,7 @@ _POWER_ACTIONS = {
     "wake_on_lan": ("wake_on_lan", False),
 }
 _START_ACTIONS = frozenset({"start", "vm.start", "ct.start", "container.start"})
+_DONE_POWER_STATUSES = frozenset({"succeeded", "dispatched"})
 
 _USAGE_FIELDS = {
     "cpu_percent": CPU_METRIC,
@@ -154,6 +172,17 @@ def firing_alerts(alerts: list, limit: int) -> list[list[str]]:
     return firing
 
 
+def guest_action(connector_id: str | None, action_id: str | None) -> str | None:
+    """Return the v3 Proxmox guest action slug, or None for non-guest power calls."""
+    if not isinstance(connector_id, str) or connector_id.strip().lower() != "proxmox":
+        return None
+    key = action_id.strip().lower() if isinstance(action_id, str) else ""
+    action = _GUEST_ACTIONS.get(key)
+    if action is None:
+        raise LabTetherApiError("Unsupported power action for v3 hub")
+    return action
+
+
 def power_request(action_id: str | None, params: dict | None) -> dict[str, Any]:
     """Return the v3 power request for an action, or refuse it."""
     key = action_id.strip().lower() if isinstance(action_id, str) else ""
@@ -178,7 +207,8 @@ def require_power_done(answer: dict[str, Any]) -> dict[str, Any]:
     """Return the answer to a power request that was carried out, or fail.
 
     The first 3.0 Hubs answer "allowed" and send nothing to the device.
+    Wake-on-LAN answers "dispatched" because nothing replies to a magic packet.
     """
-    if answer.get("status") != "succeeded":
+    if answer.get("status") not in _DONE_POWER_STATUSES:
         raise LabTetherApiError("The hub did not carry it out")
     return answer

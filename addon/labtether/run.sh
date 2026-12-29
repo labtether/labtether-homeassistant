@@ -271,7 +271,15 @@ OWNER_TOKEN_OPT="$(read_option_string "labtether_owner_token")"
 ADMIN_PASSWORD_OPT="$(read_option_string "labtether_admin_password")"
 ENCRYPTION_KEY_OPT="$(read_option_string "encryption_key")"
 DATABASE_URL_OPT="$(read_option_string "database_url")"
-TLS_MODE_OPT="$(read_option_string "tls_mode")"
+if jq -e 'has("tls") and (.tls != null)' "${OPTIONS_FILE}" >/dev/null 2>&1; then
+  if [[ "$(read_option_bool "tls" "true")" == "true" ]]; then
+    TLS_MODE_OPT="auto"
+  else
+    TLS_MODE_OPT="disabled"
+  fi
+else
+  TLS_MODE_OPT="$(read_option_string "tls_mode")"
+fi
 EXTERNAL_URL_OPT="$(read_option_string "external_url")"
 
 GENERATED_KEYS=()
@@ -323,9 +331,9 @@ if [[ -z "${TLS_MODE_OPT}" ]]; then
 fi
 
 # Export runtime env expected by the v3 Rust Hub. Clear LABTETHER_LISTEN_ADDR so
-# LABTETHER_HTTPS_PORT (8443) and LABTETHER_HTTP_PORT (8080) pick the port.
+# both HTTPS and plain HTTP bind port 8443, matching [PORT:8443] in webui.
 unset LABTETHER_LISTEN_ADDR || true
-export LABTETHER_HTTP_PORT=8080
+export LABTETHER_HTTP_PORT=8443
 export LABTETHER_HTTPS_PORT=8443
 export LABTETHER_TLS_MODE="${TLS_MODE_OPT}"
 export LABTETHER_TLS_STRICT_PQ=true
